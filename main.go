@@ -78,6 +78,7 @@ func main() {
 	dir := flag.String("C", "", "work as if dmcode was started in this directory")
 	flag.StringVar(dir, "dir", "", "alias for -C")
 	edit := flag.Bool("e", false, "open the file editor instead of the agent session")
+	flag.Usage = usage
 	// -s takes an *optional* value, which Go's flag package cannot express: a
 	// string flag demands an argument and a bool flag refuses one. So it is taken
 	// out of the arguments here and handed to run, the same door "dmcode editor"
@@ -98,6 +99,19 @@ func main() {
 	if err := run(*dir, want); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// usage prints the flags flag.Parse knows about plus -s, which takeResumeFlag
+// removes before the parser ever sees it. A flag that works but is absent from
+// the only help a shell user gets is a flag nobody learns to use — and the
+// optional id is the part worth spelling out, since a bare -s means the newest
+// session rather than an error.
+func usage() {
+	fs := flag.CommandLine
+	w := fs.Output()
+	fmt.Fprintf(w, "Usage of %s:\n", os.Args[0])
+	fs.PrintDefaults()
+	fmt.Fprint(w, "  -s [id]\n    \tresume a saved session (no id: the newest one); --session is an alias\n")
 }
 
 // resumeFlag is what -s asked for. Asked and ID are separate because the two

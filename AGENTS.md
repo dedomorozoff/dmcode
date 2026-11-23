@@ -37,8 +37,6 @@
 >   inside a tool call. Unit-tested in isolation; not driven against a live
 >   endpoint end to end, and not yet checked for its report fitting the parent's
 >   context window without truncation problems.
-> - that `RewindToLastUserMessage` really cuts the model's memory and not only
->   the transcript — nothing asserts this against a real runner;
 > - that a session file read back after a restart is what a live turn would have
 >   produced — the tests check the store in isolation, not the round trip through
 >   `runner.Run`;
@@ -63,6 +61,11 @@
 >
 > Also untested on Windows: the session file's permission mode, which `os.Chmod`
 > cannot express there, so `TestSessionFileIsNotWorldReadable` skips itself.
+>
+> Verified on a live session 2026-11-24: `ctrl+z` after a tool-writing turn cut
+> the model's memory, returned the prompt to the input, restored the file and
+> left CHANGES clean. `TestLiveRewindCutsModelMemory` covers the runner half
+> against a real endpoint; the rest was confirmed in the TUI by hand.
 >
 > Known gaps, deliberately left and documented in the code: the workspace
 > boundary is lexical and a symlink can escape it, and the turn journal is

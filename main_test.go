@@ -1,9 +1,34 @@
 package main
 
 import (
+	"bytes"
+	"flag"
 	"strings"
 	"testing"
 )
+
+// The usage a shell sees is the only place -s can be discovered: it is taken
+// out of os.Args by hand before flag.Parse, so PrintDefaults never names it.
+func TestUsageNamesTheResumeFlag(t *testing.T) {
+	var buf bytes.Buffer
+	fs := flag.NewFlagSet("dmcode", flag.ContinueOnError)
+	fs.SetOutput(&buf)
+	old := flag.CommandLine
+	flag.CommandLine = fs
+	t.Cleanup(func() { flag.CommandLine = old })
+
+	fs.Bool("version", false, "print the dmcode version and exit")
+	fs.String("C", "", "work as if dmcode was started in this directory")
+	fs.Bool("e", false, "open the file editor instead of the agent session")
+	usage()
+
+	got := buf.String()
+	for _, want := range []string{"-s [id]", "--session", "-C", "-e", "-version"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("usage does not name %q:\n%s", want, got)
+		}
+	}
+}
 
 // -s takes an optional value, which is the whole difficulty: Go's flag package
 // demands an argument for a string flag and refuses one for a bool, so "the

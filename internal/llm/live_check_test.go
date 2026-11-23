@@ -29,22 +29,38 @@ func liveModel(t *testing.T) *chatModel {
 	if os.Getenv("DMCODE_LIVE") != "1" {
 		t.Skip("set DMCODE_LIVE=1 to hit a real endpoint")
 	}
-	url := firstEnv("DMCODE_LIVE_URL", "https://text.pollinations.ai/openai")
-	name := firstEnv("DMCODE_LIVE_MODEL", "openai-fast")
+	url := envOr("https://text.pollinations.ai/openai", "DMCODE_LIVE_URL")
+	name := envOr("openai-fast", "DMCODE_LIVE_MODEL")
 	// "dmcode" is the placeholder the anonymous host requires: it rejects a
 	// request carrying no Authorization header but never reads the value.
-	key := firstEnv("DMCODE_LIVE_KEY", "dmcode")
+	key := envOr("dmcode", "DMCODE_LIVE_KEY")
 	return NewChatModel(url, key, name)
 }
 
-// firstEnv returns the value of the first variable that is set.
-func firstEnv(names ...string) string {
+// envOr returns the value of the first set variable among names, or fallback
+// when none of them is set. The fallback is a value, not a variable name —
+// passing the two kinds to one variadic helper made every default unreachable,
+// so a live check with no overrides sent its request to an empty base URL.
+func envOr(fallback string, names ...string) string {
 	for _, n := range names {
 		if v := os.Getenv(n); v != "" {
 			return v
 		}
 	}
-	return ""
+	return fallback
+}
+
+func TestLiveEnvDefaults(t *testing.T) {
+	t.Setenv("DMCODE_LIVE_URL", "")
+	t.Setenv("DMCODE_LIVE_MODEL", "")
+	t.Setenv("DMCODE_LIVE_KEY", "")
+	if got := envOr("fallback", "DMCODE_LIVE_URL"); got != "fallback" {
+		t.Fatalf("unset override: got %q, want fallback", got)
+	}
+	t.Setenv("DMCODE_LIVE_URL", "https://example.invalid/v1")
+	if got := envOr("fallback", "DMCODE_LIVE_URL"); got != "https://example.invalid/v1" {
+		t.Fatalf("set override: got %q, want the variable's value", got)
+	}
 }
 
 // TestLiveEndpointStream is the check that the streaming adapter works against a
