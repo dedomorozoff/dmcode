@@ -25,6 +25,10 @@
 > puts on the wire, or that the model then answers about the picture.
 >
 > Still unverified, and worth testing first:
+> - **permissions** against a live model: the decorator, the wire and the exit
+>   code are driven end to end against a fake endpoint (the refusal reaches the
+>   model as text and the process exits `2`), but no live model has been refused
+>   and asked to carry on;
 > - `-p` against a **live** endpoint: the wire has only been driven by a fake
 >   server, and while the JSON shape and a real tool round trip are covered by
 >   tests, no live model has answered a headless turn;
@@ -111,6 +115,11 @@
     question overlay and the sub-agent notes), `plan_view.go` (the plan
     block), `git_sidebar.go` (the repository snapshot, read off the
     frame path) and `sidebar_sections.go` (CHANGES, GIT, MCP).
+  - `internal/perm`: the policy between the agent and its instruments — rules
+    `{action, resource, effect}`, last match wins, and one decorator around
+    every tool. The decorator is the whole of the enforcement: there is no
+    second place a rule is checked, because a second place is a second answer
+    to "may this run".
   - `internal/memsession`: the session store — the ADK `session.Service` dmcode runs on, plus the JSONL persistence under `~/.dmcode/sessions`.
   - `internal/host`: the turn without a terminal — opens the store, builds the agent and the runner, and prints `-p` output. `host.RunnerConfig` is the one place the app name, the compaction threshold and auto-create are decided, so the TUI and a headless run cannot be served by runners that disagree.
   - `internal/textround`: what one text part adds to a round that may already have been streamed — the rules that keep a closing response from being printed twice. The TUI and the headless printer share it.
@@ -642,6 +651,41 @@ and call `applyWindow`; `HasCompaction` lets the sidebar say when a summary has
 actually replaced older turns, since ADK appends that event to the store rather
 than yielding it through `runner.Run`.
 
+### Permissions
+
+`internal/perm` wraps every tool in one decorator (`WrapAll`), and `main` wraps
+all three sets — act, plan and yolo — plus the read-only set *before* the
+sub-agent is built from it. Five things about it are not obvious:
+
+- **The wrapper has to implement `ProcessRequest`, and it must pack itself.** The
+  framework requires that method on every tool in the set and then calls `Run`
+  on whatever the tool filed into the request; a function tool's own
+  `ProcessRequest` is `toolutils.PackTool(req, itself)`. Delegating to the inner
+  tool would put the *unguarded* tool on the wire — the decorator would exist,
+  every test that called `Run` directly would pass, and no rule would ever run.
+  `TestTheGuardedToolIsWhatTheRequestCarries` is the guard.
+- **`WrapAll` is idempotent.** It skips a tool it already wraps, so main can
+  guard the read-only set early (the sub-agent inherits it) and wrap all three
+  sets again at the end without double-counting a refusal.
+- **An unclassified tool stops the startup.** A rule that silently does not
+  apply to a new tool is a hole; `TestEveryShippedToolIsClassified` builds the
+  real set, so the failure lands in CI rather than in a session at 3am.
+- **A denial is a result, not an error.** Text with `denied`, `do_not_retry`,
+  `what_to_do` — the model reads it and stops. A tool error would invite the
+  retry the user just refused.
+- **The check runs on every resource a call names** — both ends of
+  `move_file`, every path in `read_files` — because a call refused on one of
+  them is a call that would have done the refused thing.
+
+Paths are normalised before matching: relative to the root, forward slashes, no
+leading `./`, and folded for case on Windows only (the filesystem there is
+case-insensitive; a URL is not, so `web` is left alone). Without it the same
+file has three spellings and the rule matches one of them.
+
+**MCP tools are the known gap**: they arrive through `llmagent.Config.Toolsets`,
+not as a flat tool, so no wrapper reaches them. A rule that names `shell` does
+not stop an MCP server whose own tools run commands.
+
 ### Workspace boundary
 
 `tools.SetRoot` is called once at startup (and again on `/cd`) and every tool
@@ -827,6 +871,13 @@ If you are asked to fix or improve `dmcode`, be aware of these known architectur
   the shape regresses. Note that the rejection came from the *endpoint* validating
   the schema dmcode put on the wire, not from the ADK's own argument conversion,
   which is lenient — so a lenient Go unmarshaller would not have helped.
+- **A tool decorator must implement `ProcessRequest`, and it must pack
+  itself.** Every tool in `llmagent.Config.Tools` is asked for that method
+  before a turn, and the framework then calls `Run` on whatever the tool filed
+  into the request — a function tool files *itself*. A decorator that forwards
+  the call to the inner tool therefore removes itself from the wire: the rules
+  exist, the direct-Run tests pass, and nothing is ever checked. See §1,
+  "Permissions".
 - **The wire is where a tool's shape is decided, and there is a harness for it.**
   `internal/agent/e2e_test.go` drives whole turns against an `httptest` server
   that speaks the OpenAI chat protocol: the real chat client, the real agent, the

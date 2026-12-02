@@ -482,6 +482,45 @@ instead of waiting: the model gets an answer it can act on and the turn does not
 hang. In plan mode the agent's `switch_mode` is refused the same way, because
 there is no next turn to apply it to.
 
+## Permissions
+
+Rules live in `.dmcode/permissions.json` in the workspace, in
+`~/.dmcode/permissions.json` for every project, or in
+`.dmcode/permissions.local.json` — the untracked one for what applies to you and
+not to the repository. They are read in that order and the last one wins where
+they disagree.
+
+```json
+{"rules": [
+  {"action": "shell", "resource": "git push*",  "effect": "deny"},
+  {"action": "edit",  "resource": "*.env",       "effect": "deny"},
+  {"action": "read",  "resource": "secrets/*",   "effect": "deny"}
+]}
+```
+
+`action` is `read`, `edit`, `shell`, `web`, `subagent` or `ui` (a question, the
+plan, the mode switch — the tools that talk to the user rather than reach
+anything), and `*` for all of them. `resource` is what the call is about: a path
+for `read` and `edit`, the command for `shell`, the query or URL for `web`. It
+is a glob where `*` matches any run of characters, separators included —
+`internal/*` covers the whole tree below it, and `git push*` covers the
+subcommands.
+
+Three things about how they are applied:
+
+- **The last matching rule wins.** A rule appended below an earlier one is the
+  one that decides, which is what a person editing the file expects.
+- **Rules only narrow.** With no file nothing changes: act mode is autonomous,
+  and that is the point of it. Yolo mode is fenced too, so "do not stop to ask"
+  does not mean "ignore what I wrote down".
+- **A refusal is text, not a tool error.** The model is told which rule refused
+  it and told not to retry — a tool error would invite exactly the retry the
+  user just refused. The turn carries on with the model knowing what it may not
+  do. A headless run exits `2` if anything was refused, and says so on stderr.
+
+MCP servers are the gap: their tools arrive through a toolset rather than this
+list, and no rule reaches them yet.
+
 ## Sending a picture
 
 Attach an image and you see it before you send it — a small coloured preview
