@@ -25,6 +25,10 @@
 > puts on the wire, or that the model then answers about the picture.
 >
 > Still unverified, and worth testing first:
+> - **slash commands** in a live session: discovery, expansion, the
+>   `allowed-tools` gate and the `/` list are covered by tests, and the turn a
+>   command starts is asserted up to `beginTurn`, but no live session has run a
+>   command file end to end;
 > - **hooks** in a live session: the block, the exit code and the deadline are
 >   driven end to end against a fake endpoint and a real shell, but no live model
 >   has been refused by a hook and asked to carry on;
@@ -123,6 +127,11 @@
     every tool. The decorator is the whole of the enforcement: there is no
     second place a rule is checked, because a second place is a second answer
     to "may this run".
+  - `internal/commands`: the workspace's own slash commands — a Markdown file
+    with frontmatter in `.dmcode/commands`, `.opencode/commands` or
+    `.claude/commands`, global or per project. A command is a prompt with holes,
+    not a program: three substitutions, one of which executes and only when the
+    author listed `run_command`.
   - `internal/hooks`: the user's own commands around a tool call —
     `.dmcode/hooks.json` and `~/.dmcode/hooks.json`, both applied. It is a second
     decorator around the same tools, outside the permission one: permissions →
@@ -657,6 +666,38 @@ served by a runner that could not compact. Both paths now share `runnerConfig`
 and call `applyWindow`; `HasCompaction` lets the sidebar say when a summary has
 actually replaced older turns, since ADK appends that event to the store rather
 than yielding it through `runner.Run`.
+
+### Slash commands
+
+`internal/commands` discovers and fills in a command file; `internal/ui` offers
+it and dispatches it. The rules worth keeping:
+
+- **A command is a prompt with holes, not a program.** The body is sent as a
+  typed prompt would be, after three substitutions. Anything that is not
+  `$ARGUMENTS`, `$1`…`$9`, `@path` or `` !`cmd` `` is left alone: a prompt is
+  prose, and `$HOME` in prose is a word.
+- **The order of substitution is the safety property.** `` !`cmd` `` and `@path`
+  are expanded over the *body* and only then are the user's words inserted. A
+  command that inlines `$ARGUMENTS` therefore cannot be made to execute
+  something by the person typing the argument. `TestTheArgumentsCannotExecuteAnything`
+  is the guard.
+- **`` !`cmd` `` is gated on `allowed-tools: run_command`**, and the runner main
+  installs checks the permission rules first. A command file is shared; a
+  substitution that executes must be its author's request and the reader's
+  policy.
+- **A built-in name wins.** `commands()` = built-ins + the workspace's own, and
+  the dispatcher asks the same function, so a file cannot shadow `/quit` and a
+  name that is offered is a name that runs.
+- **The expansion runs on a `tea.Cmd`**, because `@path` reads the disk and
+  `` !`cmd` `` starts a process: either one inside `Update` freezes the
+  interface on the keystroke that asked for it.
+- **The turn is started by `beginTurn`**, the same function the enter key uses.
+  It was extracted for that: the prompt mark has to go in before the pictures so
+  a rewind cuts the whole turn, and a second copy of that order would drift.
+
+`agent` and `model` in the frontmatter are parsed and not applied — one model
+per session in this version — so a command file that names one is not silently
+obeyed and not silently ignored either: the README says so.
 
 ### Hooks
 

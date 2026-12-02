@@ -564,6 +564,48 @@ everywhere and is the better habit.
 
 Two events are wired in this version: `PreToolUse` and `PostToolUse`.
 
+## Your own commands
+
+A Markdown file in `.dmcode/commands/` becomes a slash command. The file name is
+the command, so `/review` is `review.md`:
+
+```markdown
+---
+description: Review a change
+argument-hint: <path>
+allowed-tools: read_file, grep
+---
+Review @$1. Report only what you can point at with a path:line,
+and say nothing about style.
+```
+
+`.opencode/commands/` and `.claude/commands/` are read too, and so are the
+global folders (`~/.config/dmcode/commands`, `~/.config/opencode/commands`,
+`~/.claude/commands`). The project beats the global folder, the same way skills
+work — a repository that ships `/review` means it.
+
+The body is a prompt with three holes in it:
+
+| written | becomes |
+|---|---|
+| `$ARGUMENTS` | everything after the command name |
+| `$1` … `$9` | the words in it |
+| `@path` | the file's contents, up to 256 KB |
+| `` !`cmd` `` | the command's output |
+
+`@path` reads through the workspace boundary the tools use, so a command is not
+a way out of the project. `` !`cmd` `` runs **only** when the frontmatter lists
+`run_command` in `allowed-tools`, and it goes through the permission rules
+before the same shell `run_command` runs — a command file is shared, so a
+substitution that executes has to be its author's request and your policy.
+
+Commands appear in the `/` list with their description and argument hint, and
+`enter` on one completes the prompt instead of running it bare. A built-in name
+always wins: a file in a repository cannot take `/quit` away.
+
+`agent` and `model` are parsed out of the frontmatter but not acted on yet —
+there is one model per session in this version.
+
 ## Sending a picture
 
 Attach an image and you see it before you send it — a small coloured preview

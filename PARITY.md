@@ -136,7 +136,7 @@
 | Headless / CI | `-p`, `text\|json\|stream-json`, SDK | `run`, сервер, SDK | `-p` + три формата + `--max-turns` | **Этап 1** — сделано 1.1/1.2 |
 | Права | allow/ask/deny, режимы | правила `{action,resource,effect}` по агентам | `deny`-правила + декоратор, `ask` нет | **Этап 1** — v1 сделано |
 | Чекпоинты | авто, 30 дней, 3 режима отката | revert сессии | `ctrl+z`, журнал в памяти | **Этап 3** |
-| Свои команды | `.claude/commands`, `$ARGUMENTS`, `` !`cmd` ``, `@file` | `.opencode/commands`, hot reload | нет | **Этап 2** |
+| Свои команды | `.claude/commands`, `$ARGUMENTS`, `` !`cmd` ``, `@file` | `.opencode/commands`, hot reload | `$ARGUMENTS`, `$1..$9`, `@file`, `` !`cmd` `` с gate | **Этап 2** — v1 |
 | Свои агенты | `.claude/agents`, tools/model | `.opencode/agents`, права/model/steps | один read-only `sub_agent` | **Этап 2** |
 | Хуки | 9 событий, JSON, block | TS-плагины | 2 события: PreToolUse/PostToolUse | **Этап 2** — v1 сделано |
 | LSP агенту | через IDE | встроен, opt-in | клиент есть, агенту не отдан | **Этап 3** |
@@ -329,6 +329,39 @@
 ### Этап 2. «Встроить»: команды, агенты, хуки (12–16 вечеров)
 
 #### 2.1 Свои команды (`internal/commands`)
+
+> **Сделано 2026-12-03, в объёме v1.** `.dmcode/commands`, `.opencode/commands`,
+> `.claude/commands` — проектные и глобальные (`~/.config/dmcode|opencode`,
+> `~/.claude`); проект побеждает глобальное, id — имя файла без `.md`.
+> Frontmatter: `description`, `argument-hint`, `allowed-tools` (строка или
+> список). Подстановки: `$ARGUMENTS`, `$1…$9`, `@path` (через
+> `tools.ResolveExisting`, лимит 256 КБ), `` !`cmd` ``.
+>
+> Разбор frontmatter не второй: `skills.SplitFrontmatter` экспортирован и
+> используется обоими пакетами.
+>
+> Безопасность: `` !`cmd` `` выполняется только при `allowed-tools:
+> run_command`; runner из `main` сначала спрашивает права
+> (`policy.Check(perm.Shell, …)`), потом тот же `tools.RunShell`, что у
+> `run_command`. **Порядок подстановки — и есть защита:** shell и файлы
+> раскрываются по телу, и только потом вставляются аргументы пользователя,
+> поэтому `$ARGUMENTS` не может привести к выполнению чего-либо.
+>
+> UI: команда в `/`-списке с описанием и подсказкой аргумента, `enter`
+> дополняет промпт, а не запускает; встроенное имя всегда побеждает (файл не
+> может занять `/quit`); раскрытие — в `tea.Cmd`; ход начинает `beginTurn` —
+> та же функция, что у клавиши enter (вынесена, чтобы порядок promptMark и
+> картинок не разъехался).
+>
+> Приёмка (тестами): `/review a.go b.go` разбирается и раскрывается;
+> команда с `` !`git diff` `` без `allowed-tools` отказывает с объяснением
+> (и это видно строкой в транскрипте, а не ошибкой хода). **В живой сессии
+> не прогонялось.**
+>
+> Не сделано: `agent` и `model` из frontmatter разбираются, но не
+> применяются (одна модель на сессию); headless команды не раскрывает;
+> вложенные папки не сканируются (только файлы верхнего уровня).
+
 
 - Источники: `.dmcode/commands`, `~/.config/dmcode/commands`, плюс
   совместимость — `.opencode/commands`, `.claude/commands`.
