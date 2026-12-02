@@ -40,6 +40,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 )
 
 // Action is the kind of reach a rule is about.
@@ -102,7 +103,7 @@ func (d *Denied) Error() string {
 type Set struct {
 	root   string
 	rules  []owned
-	denied int
+	denied atomic.Int64
 }
 
 type owned struct {
@@ -290,34 +291,23 @@ func match(pattern, s string) bool {
 	return pi == len(pr)
 }
 
-// Blocked is what a headless run returns when the policy refused something.
-// The turn may have finished and the answer may be on stdout: what the exit
-// code says is that the run did not get everything it asked for, which is the
-// thing a script has to know before it trusts the result.
-type Blocked struct{ Count int }
-
-func (b *Blocked) Error() string {
-	if b.Count == 1 {
-		return "1 call was refused by the permission rules"
-	}
-	return fmt.Sprintf("%d calls were refused by the permission rules", b.Count)
-}
-
 // Refuse records that a call was refused. Headless uses the count to tell a
 // script that something it asked for did not happen, which is the difference
 // between a turn that finished and a turn that finished with a hand tied.
 func (s *Set) Refuse() {
 	if s != nil {
-		s.denied++
+		s.denied.Add(1)
 	}
 }
 
-// Denials is how many calls have been refused since the set was loaded.
+// Denials is how many calls have been refused since the set was loaded. It is
+// atomic because a turn may be running tool calls concurrently, and a counter a
+// script reads to decide an exit code must not race.
 func (s *Set) Denials() int {
 	if s == nil {
 		return 0
 	}
-	return s.denied
+	return int(s.denied.Load())
 }
 
 // Rules is a copy of the loaded rules, in file order, for a report.

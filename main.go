@@ -25,6 +25,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/discover"
 	"github.com/dedomorozoff/dmcode/internal/editor/editor"
+	"github.com/dedomorozoff/dmcode/internal/hooks"
 	"github.com/dedomorozoff/dmcode/internal/host"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
 	dmmcp "github.com/dedomorozoff/dmcode/internal/mcp"
@@ -32,6 +33,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/perm"
 	"github.com/dedomorozoff/dmcode/internal/skills"
 	"github.com/dedomorozoff/dmcode/internal/tools"
+	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 	"github.com/dedomorozoff/dmcode/internal/ui"
 	"google.golang.org/adk/v2/tool"
 )
@@ -150,7 +152,7 @@ func fail(err error) {
 // asking "did something I asked for not happen because of a rule", and a turn
 // that failed for any other reason is a plain 1.
 func exitCode(err error) int {
-	var blocked *perm.Blocked
+	var blocked *blockedRun
 	if errors.As(err, &blocked) {
 		return 2
 	}
@@ -308,6 +310,28 @@ func run(opts runOptions) error {
 		return err
 	}
 
+	// The user's hooks, loaded once and installed on the workspace's own shell:
+	// a hook runs exactly the way run_command does, tree kill included, so a
+	// hook that sleeps costs its deadline and not the session. They are applied
+	// outside the permission decorator (see the wrap below), which is the order
+	// the plan asks for: a hook never sees a call the rules already refused.
+	hookSet := hooks.Load(mustGetwd(), nil, hooks.Paths(mustGetwd())...)
+	for _, note := range append(append([]string{}, hookSet.Broken...), hookSet.Notes...) {
+		// A hook file with a syntax error is reported at startup rather than
+		// skipped in silence: the user would otherwise believe a formatter is
+		// running when nothing is.
+		fmt.Fprintln(os.Stderr, "dmcode: hooks: "+note)
+	}
+	if hookSet.Len() > 0 {
+		hooks.SetExec(func(ctx context.Context, command string, stdin []byte) (string, int, error) {
+			out, rerr := dmtools.RunShellInput(ctx, command, mustGetwd(), stdin)
+			return out, hooks.ExitCode(rerr), rerr
+		})
+		if readOnlyTools, err = hooks.WrapAll(readOnlyTools, hookSet); err != nil {
+			return err
+		}
+	}
+
 	// The question tool is built here and in both sets: a decision is not an
 	// edit, so plan mode may ask as well. The broker is handed to the UI, which
 	// registers the side that shows the overlay.
@@ -374,6 +398,15 @@ func run(opts runOptions) error {
 	if yoloTools, err = perm.WrapAll(yoloTools, policy); err != nil {
 		return err
 	}
+	if agentTools, err = hooks.WrapAll(agentTools, hookSet); err != nil {
+		return err
+	}
+	if readOnlyTools, err = hooks.WrapAll(readOnlyTools, hookSet); err != nil {
+		return err
+	}
+	if yoloTools, err = hooks.WrapAll(yoloTools, hookSet); err != nil {
+		return err
+	}
 
 	mcpServers, mcpNotes := dmmcp.Load(mustGetwd())
 	mcpNotes = append(mcpNotes, skillNotes...)
@@ -419,7 +452,7 @@ func run(opts runOptions) error {
 	// tools, the store and the compaction threshold are already assembled, so
 	// what changes is who consumes the events.
 	if opts.print != "" {
-		return runPrint(ctx, opts, pool, session.Loading, agentTools, readOnlyTools, yoloTools, mcpToolsets, policy)
+		return runPrint(ctx, opts, pool, session.Loading, agentTools, readOnlyTools, yoloTools, mcpToolsets, policy, hookSet)
 	}
 	// When the user configured an endpoint the pool holds just that one: the
 	// free endpoints join it later, and only if it fails, so a working key
@@ -450,7 +483,7 @@ func headlessMode(s string) (dmagent.Mode, string, error) {
 // tools, the same store, the same compaction threshold. What differs is the
 // instrument set for the mode — the TUI adds switch_mode itself, because it
 // owns the pending-mode bookkeeping — and who consumes the events.
-func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, loading *discover.Launch, actTools, planTools, yoloTools []tool.Tool, toolsets []tool.Toolset, policy *perm.Set) error {
+func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, loading *discover.Launch, actTools, planTools, yoloTools []tool.Tool, toolsets []tool.Toolset, policy *perm.Set, hookSet *hooks.Set) error {
 	format, err := host.ParseFormat(opts.format)
 	if err != nil {
 		return err
@@ -534,11 +567,11 @@ func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, load
 		// the run was about. The refusals are still reported, because a script
 		// whose turn failed partly because a rule took a tool away should be
 		// able to see that without reading the transcript.
-		reportRefusals(policy)
+		reportRefusals(policy, hookSet)
 		return res.Err
 	}
-	if n := refusedBy(policy); n > 0 {
-		return &perm.Blocked{Count: n}
+	if n := refusedBy(policy) + blockedByHooks(hookSet); n > 0 {
+		return &blockedRun{Calls: n}
 	}
 	return nil
 }
@@ -552,10 +585,28 @@ func refusedBy(policy *perm.Set) int {
 	return policy.Denials()
 }
 
-func reportRefusals(policy *perm.Set) {
-	if n := refusedBy(policy); n > 0 {
-		fmt.Fprintf(os.Stderr, "dmcode: %d call(s) were refused by the permission rules\n", n)
+func blockedByHooks(s *hooks.Set) int { return s.Blocked() }
+
+func reportRefusals(policy *perm.Set, hookSet *hooks.Set) {
+	if n := refusedBy(policy) + blockedByHooks(hookSet); n > 0 {
+		fmt.Fprintf(os.Stderr, "dmcode: %d call(s) were refused by the permission rules or a hook\n", n)
 	}
+}
+
+// blockedRun is the error a headless run returns when something it asked for
+// was refused — by a permission rule or by the user's own hook. It is the whole
+// of the exit-2 condition, and it is one type because to a script the two are
+// the same answer: the run did not get what it asked for, and a human wrote the
+// reason.
+type blockedRun struct {
+	Calls int
+}
+
+func (b *blockedRun) Error() string {
+	if b.Calls == 1 {
+		return "1 call was refused by the permission rules or a hook"
+	}
+	return fmt.Sprintf("%d calls were refused by the permission rules or a hook", b.Calls)
 }
 
 // mustGetwd returns the current directory, or "." when the platform refuses to

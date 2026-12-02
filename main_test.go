@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/dedomorozoff/dmcode/internal/perm"
 )
 
 // The usage a shell sees is the only place -s can be discovered: it is taken
@@ -141,10 +139,10 @@ func TestExitCodeSeparatesThePolicyFromAFailure(t *testing.T) {
 	if got := exitCode(fmt.Errorf("the endpoint refused the key")); got != 1 {
 		t.Errorf("a plain failure exits %d, want 1", got)
 	}
-	if got := exitCode(&perm.Blocked{Count: 2}); got != 2 {
+	if got := exitCode(&blockedRun{Calls: 2}); got != 2 {
 		t.Errorf("a policy refusal exits %d, want 2", got)
 	}
-	wrapped := fmt.Errorf("turn: %w", &perm.Blocked{Count: 1})
+	wrapped := fmt.Errorf("turn: %w", &blockedRun{Calls: 1})
 	if got := exitCode(wrapped); got != 2 {
 		t.Errorf("a wrapped refusal exits %d, want 2", got)
 	}
