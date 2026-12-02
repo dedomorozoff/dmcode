@@ -25,6 +25,9 @@
 > puts on the wire, or that the model then answers about the picture.
 >
 > Still unverified, and worth testing first:
+> - **hooks** in a live session: the block, the exit code and the deadline are
+>   driven end to end against a fake endpoint and a real shell, but no live model
+>   has been refused by a hook and asked to carry on;
 > - **permissions** against a live model: the decorator, the wire and the exit
 >   code are driven end to end against a fake endpoint (the refusal reaches the
 >   model as text and the process exits `2`), but no live model has been refused
@@ -120,6 +123,10 @@
     every tool. The decorator is the whole of the enforcement: there is no
     second place a rule is checked, because a second place is a second answer
     to "may this run".
+  - `internal/hooks`: the user's own commands around a tool call —
+    `.dmcode/hooks.json` and `~/.dmcode/hooks.json`, both applied. It is a second
+    decorator around the same tools, outside the permission one: permissions →
+    PreToolUse → the tool → PostToolUse.
   - `internal/memsession`: the session store — the ADK `session.Service` dmcode runs on, plus the JSONL persistence under `~/.dmcode/sessions`.
   - `internal/host`: the turn without a terminal — opens the store, builds the agent and the runner, and prints `-p` output. `host.RunnerConfig` is the one place the app name, the compaction threshold and auto-create are decided, so the TUI and a headless run cannot be served by runners that disagree.
   - `internal/textround`: what one text part adds to a round that may already have been streamed — the rules that keep a closing response from being printed twice. The TUI and the headless printer share it.
@@ -650,6 +657,40 @@ served by a runner that could not compact. Both paths now share `runnerConfig`
 and call `applyWindow`; `HasCompaction` lets the sidebar say when a summary has
 actually replaced older turns, since ADK appends that event to the store rather
 than yielding it through `runner.Run`.
+
+### Hooks
+
+`internal/hooks` wraps the same tool sets the permission decorator wraps, and
+the order in `main` is the contract: **permissions → PreToolUse → tool →
+PostToolUse**. Four things are not obvious:
+
+- **`hooked` must implement `ProcessRequest` and pack itself**, for exactly the
+  reason `guarded` does (§4): the framework calls `Run` on whatever the tool
+  filed into the request, and a function tool files *itself*. A wrapper that
+  forwarded that call would never run.
+- **A hook that exits 2 blocks with text; a hook that exits anything else is a
+  note.** Blocking everything because a script broke is a machine nobody can work
+  on, and the note names the command so it can be found. `TestAFailedHookDoesNotBlock`
+  is the guard, and it is the one that matters when a user's hook starts
+  failing.
+- **The payload is JSON on stdin, never arguments.** A command line built from a
+  model's tool arguments is a quoting bug waiting for a filename with a space.
+- **Every hook runs under a deadline and the same process-tree kill as
+  `run_command`** (`tools.RunShellInput`, the one place the shell is chosen).
+  `TestARealHookIsKilledAtTheDeadline` measures a real `sleep 30`, because a
+  timeout test with a fake clock proves the arithmetic and not the kill.
+
+**The Windows trap, measured:** pwsh reports a *called program's* non-zero exit
+status as `1`, not as the number the program returned. So a hook written as
+`bash script.sh` loses its `exit 2` on Windows and becomes a note instead of a
+block. `exit 2` written in the hook itself works (`TestARealHookThatExitsTwoBlocks`),
+and `{"decision":"deny"}` works everywhere — which is why the README recommends
+it.
+
+v1 wires two events, `PreToolUse` and `PostToolUse`; `UserPromptSubmit`,
+`SessionStart` and `Stop` are not implemented. A hook file that names one of
+them is reported at startup rather than silently ignored — `hooks.Load` records
+a note for every event name it does not wire, and `main` prints it.
 
 ### Permissions
 

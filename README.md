@@ -521,6 +521,49 @@ Three things about how they are applied:
 MCP servers are the gap: their tools arrive through a toolset rather than this
 list, and no rule reaches them yet.
 
+## Hooks
+
+`.dmcode/hooks.json` in the workspace and `~/.dmcode/hooks.json` for every
+project — both apply. A hook is a command run around a tool call:
+
+```json
+{
+  "PreToolUse":  [{"command": "check-push.ps1", "timeout_ms": 5000}],
+  "PostToolUse": [{"command": "gofmt -w ."}]
+}
+```
+
+The call arrives on the hook's **standard input** as JSON — `session_id`,
+`cwd`, `hook_event_name`, `tool_name`, `tool_input`, and for a post hook
+`tool_response`. A command line built out of a model's arguments is a quoting
+bug waiting for a filename with a space in it, so nothing is passed as an
+argument.
+
+The answer is a shell's own answer:
+
+| the hook | what happens |
+|---|---|
+| exits `0` | the call goes ahead |
+| exits `2` | the call is blocked; the output is the reason the model is given |
+| exits anything else | the call goes ahead and the failure is reported |
+| prints `{"decision":"deny","reason":"…"}` | the call is blocked, whatever its exit code |
+| prints `{"additionalContext":"…"}` | the model gets that text beside the call |
+
+A hook that exits 2 is reported the same way a permission rule is — as text
+the model must not retry — and the run exits `2`. Permissions are checked
+first, so a hook never sees a call the rules already refused.
+
+Every hook has a deadline, 10 seconds by default: one that hangs is killed
+together with whatever it started, and the turn carries on with a note.
+
+**On Windows a hook runs in pwsh**, and pwsh reports a *called program's*
+non-zero status as `1` rather than passing it through. A bash or Python script
+that blocks by exit status therefore has to end with `exit $LASTEXITCODE` in
+its PowerShell wrapper, or say `{"decision":"deny"}` on stdout — which works
+everywhere and is the better habit.
+
+Two events are wired in this version: `PreToolUse` and `PostToolUse`.
+
 ## Sending a picture
 
 Attach an image and you see it before you send it — a small coloured preview
