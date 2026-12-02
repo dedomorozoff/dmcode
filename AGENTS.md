@@ -25,6 +25,9 @@
 > puts on the wire, or that the model then answers about the picture.
 >
 > Still unverified, and worth testing first:
+> - `-p` against a **live** endpoint: the wire has only been driven by a fake
+>   server, and while the JSON shape and a real tool round trip are covered by
+>   tests, no live model has answered a headless turn;
 > - a **citation** — a `path:line` in the agent's reply that a click opens in the
 >   editor. The click is driven end to end by a test that builds a real frame and
 >   clicks the row, but no live session has done it, and the model has never been
@@ -109,6 +112,8 @@
     block), `git_sidebar.go` (the repository snapshot, read off the
     frame path) and `sidebar_sections.go` (CHANGES, GIT, MCP).
   - `internal/memsession`: the session store — the ADK `session.Service` dmcode runs on, plus the JSONL persistence under `~/.dmcode/sessions`.
+  - `internal/host`: the turn without a terminal — opens the store, builds the agent and the runner, and prints `-p` output. `host.RunnerConfig` is the one place the app name, the compaction threshold and auto-create are decided, so the TUI and a headless run cannot be served by runners that disagree.
+  - `internal/textround`: what one text part adds to a round that may already have been streamed — the rules that keep a closing response from being printed twice. The TUI and the headless printer share it.
   - `internal/todo`: the agent's plan — the store behind `todo_write`/`todo_set`/`todo_read` and the `/todo` view.
   - `internal/ask`: the broker between the `ask_user` tool and the question overlay. Its own package because `tools` cannot import `ui` and `ui` does not build tools; the `Broker` is the seam.
   - `internal/i18n`: user-facing strings; English is the source language, `catalog_ru.go` holds the Russian one.
@@ -538,6 +543,23 @@ the store is implemented outside the ADK package.
 - `Service` is mutex-guarded and every method that may do I/O takes the write
   lock — including `load`, which can lazily read from disk. `recordWriteErr` is
   the one helper that must **not** take the lock itself.
+
+### Headless
+
+`-p` is the same session without the interface. `internal/host` owns the seam:
+`Open` builds the store, the agent and the runner from the same `RunnerConfig`
+the TUI uses, and `Print` consumes the same SSE events the TUI does. Three
+things are deliberate:
+
+- **The tool set is the caller's.** `main` hands the act, plan and yolo sets
+  over; `runPrint` only adds `switch_mode` for plan, with a nil request, so the
+  model gets a readable refusal instead of an unknown tool.
+- **`ask_user` stays in the set.** The broker has no prompt function in a pipe,
+  and `Ask` returns "skipped" immediately — withdrawing the tool would change
+  the instruction for a reason that is not the model's.
+- **Text mode buffers a round.** A stream cannot be un-written, so a provider
+  that rewrites its own deltas would otherwise print both versions. The rules
+  live in `internal/textround`, shared with the TUI.
 
 ### Coming back to a session
 

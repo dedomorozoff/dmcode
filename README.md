@@ -448,6 +448,40 @@ the session, and keeps the recent turns raw. It works even when automatic
 compaction is off, because wanting a smaller conversation is a reason of its
 own; `esc` cancels the summary while it runs.
 
+## One prompt without the interface
+
+`-p` runs a single turn and exits. It is the same agent, the same tools, the
+same session store and the same compaction threshold as the interface — what is
+missing is the interface, not the agent. The answer goes to stdout; tool traffic
+and errors go to stderr, so a pipe carries the reply and nothing else.
+
+```bash
+dmcode -p "explain internal/llm/failover.go" > answer.md
+dmcode -p "fix the failing test" --mode yolo --max-turns 40
+dmcode -p "review the diff" --output-format json | jq -r .result
+```
+
+| flag | what it does |
+|---|---|
+| `-p <prompt>` | run one turn and exit |
+| `--output-format text\|json\|stream-json` | the answer alone, one object at the end, or one object per event |
+| `--mode act\|plan\|yolo` | the same three modes the interface has |
+| `--max-turns N` | stop after N model calls; exits non-zero, because the work is not done |
+| `--verbose` | tool calls and results on stderr |
+| `-s [id]` | continue a saved conversation, exactly as in the interface |
+
+`json` is one object at the end: `result`, `session_id`, `model`, `mode`,
+`calls`, `context_window`, `usage`, and `error` when the turn failed.
+`stream-json` is one object per line — text deltas (with `replace` when the
+provider rewrote a round), `tool_call`, `tool_result`, `usage`, and a final
+`done` — so a program can watch a long turn as it happens.
+
+Exit codes are `0` when the turn finished and `1` when it failed. There is no
+one to answer `ask_user` in a pipe, so the tool reports the question as skipped
+instead of waiting: the model gets an answer it can act on and the turn does not
+hang. In plan mode the agent's `switch_mode` is refused the same way, because
+there is no next turn to apply it to.
+
 ## Sending a picture
 
 Attach an image and you see it before you send it — a small coloured preview

@@ -11,8 +11,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
 	"os"
+	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/discover"
 	"github.com/dedomorozoff/dmcode/internal/editor/editor"
+	"github.com/dedomorozoff/dmcode/internal/host"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
 	dmmcp "github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
@@ -70,7 +72,7 @@ func main() {
 	// dmed spelled it, so old muscle memory and old scripts keep working.
 	if len(os.Args) > 1 && os.Args[1] == "editor" {
 		if err := runEditor(os.Args[2:]); err != nil {
-			log.Fatal(err)
+			fail(err)
 		}
 		return
 	}
@@ -78,6 +80,11 @@ func main() {
 	dir := flag.String("C", "", "work as if dmcode was started in this directory")
 	flag.StringVar(dir, "dir", "", "alias for -C")
 	edit := flag.Bool("e", false, "open the file editor instead of the agent session")
+	printPrompt := flag.String("p", "", "run one prompt without the interface and print the answer")
+	outputFormat := flag.String("output-format", "text", "with -p: text, json or stream-json")
+	printMode := flag.String("mode", "act", "with -p: act, plan or yolo")
+	maxTurns := flag.Int("max-turns", 0, "with -p: stop after this many model calls (0: no limit)")
+	verbose := flag.Bool("verbose", false, "with -p: print tool calls and results to stderr")
 	flag.Usage = usage
 	// -s takes an *optional* value, which Go's flag package cannot express: a
 	// string flag demands an argument and a bool flag refuses one. So it is taken
@@ -90,15 +97,48 @@ func main() {
 		fmt.Println("dmcode", version)
 		return
 	}
+	// A flag that does nothing without -p is a flag whose effect a user is
+	// entitled to see refused rather than ignored: --mode plan in an
+	// interactive session would otherwise look like it set the mode.
+	explicit := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if *edit && *printPrompt != "" {
+		fmt.Fprintln(os.Stderr, "dmcode: -e and -p cannot be used together")
+		os.Exit(1)
+	}
+	if *printPrompt == "" {
+		for _, name := range []string{"output-format", "mode", "max-turns", "verbose"} {
+			if explicit[name] {
+				fmt.Fprintf(os.Stderr, "dmcode: -%s only means something with -p\n", name)
+				os.Exit(1)
+			}
+		}
+	}
 	if *edit {
 		if err := runEditor(flag.Args()); err != nil {
-			log.Fatal(err)
+			fail(err)
 		}
 		return
 	}
-	if err := run(*dir, want); err != nil {
-		log.Fatal(err)
+	if err := run(runOptions{
+		dir:      *dir,
+		resume:   want,
+		print:    *printPrompt,
+		format:   *outputFormat,
+		mode:     *printMode,
+		maxTurns: *maxTurns,
+		verbose:  *verbose,
+	}); err != nil {
+		fail(err)
 	}
+}
+
+// fail reports a start-up failure and exits. It is a function rather than
+// log.Fatal so the line has no timestamp: a shell that prints "dmcode: ..." is
+// more useful than one that prints when it happened.
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "dmcode: "+err.Error())
+	os.Exit(1)
 }
 
 // usage prints the flags flag.Parse knows about plus -s, which takeResumeFlag
@@ -161,6 +201,18 @@ func runEditor(args []string) error {
 	return err
 }
 
+// runOptions is what the command line asked for, gathered in one place so the
+// interactive and headless paths take their arguments from the same struct.
+type runOptions struct {
+	dir      string
+	resume   resumeFlag
+	print    string
+	format   string
+	mode     string
+	maxTurns int
+	verbose  bool
+}
+
 // run starts the session, optionally relocated to dir.
 //
 // The move has to happen before LoadDotEnv: the provider lives in the .env of
@@ -168,7 +220,8 @@ func runEditor(args []string) error {
 // configure the session against the wrong project. Chdir also keeps the tools —
 // which address files relative to the process directory — in step with what the
 // user asked for, instead of leaving the two disagreeing.
-func run(dir string, want resumeFlag) error {
+func run(opts runOptions) error {
+	dir, want := opts.dir, opts.resume
 	if dir != "" {
 		if err := os.Chdir(dir); err != nil {
 			return fmt.Errorf("cannot start in %s: %w", dir, err)
@@ -320,12 +373,121 @@ func run(dir string, want resumeFlag) error {
 		}
 		skillLines = append(skillLines, line)
 	}
+	// A headless run is the same session without the interface: the pool, the
+	// tools, the store and the compaction threshold are already assembled, so
+	// what changes is who consumes the events.
+	if opts.print != "" {
+		return runPrint(ctx, opts, pool, session.Loading, agentTools, readOnlyTools, yoloTools, mcpToolsets)
+	}
 	// When the user configured an endpoint the pool holds just that one: the
 	// free endpoints join it later, and only if it fails, so a working key
 	// never pays for a probe of candidates it does not need.
 	// A GGUF load is still running when the interface appears; the UI shows it
 	// loading and swaps the provider in when it answers.
 	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading)
+}
+
+// headlessMode maps --mode onto the agent mode and the label the result
+// reports. An unknown value is refused rather than defaulted: a run that asked
+// for plan mode and silently got act could edit the tree.
+func headlessMode(s string) (dmagent.Mode, string, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "act":
+		return dmagent.ModeAct, "act", nil
+	case "plan":
+		return dmagent.ModePlan, "plan", nil
+	case "yolo":
+		return dmagent.ModeYolo, "yolo", nil
+	}
+	return 0, "", fmt.Errorf("unknown mode %q (act, plan or yolo)", s)
+}
+
+// runPrint runs one prompt without the interface.
+//
+// It shares every decision with the TUI up to the turn: the same pool, the same
+// tools, the same store, the same compaction threshold. What differs is the
+// instrument set for the mode — the TUI adds switch_mode itself, because it
+// owns the pending-mode bookkeeping — and who consumes the events.
+func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, loading *discover.Launch, actTools, planTools, yoloTools []tool.Tool, toolsets []tool.Toolset) error {
+	format, err := host.ParseFormat(opts.format)
+	if err != nil {
+		return err
+	}
+	mode, label, err := headlessMode(opts.mode)
+	if err != nil {
+		return err
+	}
+	if len(pool) == 0 {
+		return fmt.Errorf("no provider to run on")
+	}
+
+	// Ctrl+C has to reach the turn, the model load and the session read. A
+	// headless process has no event loop to translate the key, so the signal
+	// becomes the context.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+
+	if loading != nil {
+		fmt.Fprintln(os.Stderr, "dmcode: waiting for the local model to load — "+loading.Provider().Model)
+		done := make(chan error, 1)
+		go func() { done <- loading.Wait() }()
+		select {
+		case werr := <-done:
+			if werr != nil {
+				return fmt.Errorf("the local model did not start: %w", werr)
+			}
+			p := loading.Provider()
+			pool = append([]config.Provider{p}, pool[1:]...)
+		case <-ctx.Done():
+			// Wait is waiting on the child; stopping the child is what makes it
+			// return, and a cancelled load is not a failed one.
+			discover.StopGGUF()
+			<-done
+			return ctx.Err()
+		}
+	}
+
+	ts := actTools
+	switch mode {
+	case dmagent.ModePlan:
+		// The TUI adds this tool because it owns the pending-mode bookkeeping.
+		// Headless has nowhere to apply a switch, so the tool is built with no
+		// request: the model gets a refusal it can read and ends its plan.
+		sw, serr := dmagent.SwitchModeTool(dmagent.ModePlan, nil)
+		if serr != nil {
+			return serr
+		}
+		ts = append(slices.Clone(planTools), sw)
+	case dmagent.ModeYolo:
+		ts = yoloTools
+	}
+
+	exact := config.WindowFor(pool[0])
+	sess, err := host.Open(ctx, host.Config{
+		Pool:        pool,
+		Tools:       ts,
+		Toolsets:    toolsets,
+		Mode:        mode,
+		ExactWindow: exact,
+		SessionID:   opts.resume.ID,
+		SessionsDir: config.SessionsDir(),
+	})
+	if err != nil {
+		return err
+	}
+
+	res := host.Print(ctx, sess, host.PrintOptions{
+		Prompt:   opts.print,
+		Out:      os.Stdout,
+		Err:      os.Stderr,
+		Format:   format,
+		MaxTurns: opts.maxTurns,
+		Verbose:  opts.verbose,
+		Window:   exact,
+		Model:    pool[0].Model,
+		Mode:     label,
+	})
+	return res.Err
 }
 
 // mustGetwd returns the current directory, or "." when the platform refuses to
