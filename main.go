@@ -22,6 +22,7 @@ import (
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/ask"
+	"github.com/dedomorozoff/dmcode/internal/commands"
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/discover"
 	"github.com/dedomorozoff/dmcode/internal/editor/editor"
@@ -448,6 +449,31 @@ func run(opts runOptions) error {
 		}
 		skillLines = append(skillLines, line)
 	}
+	// The workspace's own slash commands. Both capabilities they need are built
+	// here, and both are the ones the agent's tools already use: a file is read
+	// through the workspace boundary, and a !`cmd` goes through the permission
+	// rules before the same shell run_command runs.
+	cmdCatalog := commands.Discover(mustGetwd())
+	commandEnv := commands.Env{
+		ReadFile: func(path string) ([]byte, error) {
+			full, rerr := tools.ResolveExisting(path, false)
+			if rerr != nil {
+				return nil, rerr
+			}
+			return os.ReadFile(full)
+		},
+		Run: func(ctx context.Context, line string) (string, error) {
+			if d := policy.Check(perm.Shell, line); d != nil {
+				policy.Refuse()
+				return "", d
+			}
+			return dmtools.RunShell(ctx, line, mustGetwd())
+		},
+	}
+	for _, note := range cmdCatalog.Notes {
+		fmt.Fprintln(os.Stderr, "dmcode: "+note)
+	}
+
 	// A headless run is the same session without the interface: the pool, the
 	// tools, the store and the compaction threshold are already assembled, so
 	// what changes is who consumes the events.
@@ -459,7 +485,7 @@ func run(opts runOptions) error {
 	// never pays for a probe of candidates it does not need.
 	// A GGUF load is still running when the interface appears; the UI shows it
 	// loading and swaps the provider in when it answers.
-	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading)
+	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading)
 }
 
 // headlessMode maps --mode onto the agent mode and the label the result

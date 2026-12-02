@@ -23,6 +23,7 @@ import (
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/ask"
+	"github.com/dedomorozoff/dmcode/internal/commands"
 	"github.com/dedomorozoff/dmcode/internal/compact"
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/discover"
@@ -396,6 +397,10 @@ type uiModel struct {
 	prog       *tea.Program
 	toolNames  []string
 	skillLines []string
+	// custom is the workspace's own slash commands, handed over by main. The
+	// zero value is an interface with no commands, which is what every test and
+	// every workspace without a command folder gets.
+	custom CustomCommands
 	// gitState is the repository the session is working in, as of the last
 	// refresh: which branch, and how much of the tree is dirty. It is a value
 	// rather than a *vcs.Repo because the panel only ever draws the summary, and
@@ -1194,7 +1199,62 @@ func (m *uiModel) chatFrame(w, h int) []string {
 	return rows
 }
 
+// CustomCommands is what main hands the interface for `/name args`: the
+// workspace's own commands and the two capabilities expanding one needs.
+//
+// The capabilities are injected rather than reached for, and both are the
+// caller's: reading a file goes through the workspace boundary, and running a
+// command goes through the permission rules. A command file is shared, so a
+// substitution that executes must be the author's request and the user's
+// policy, not a hole in the interface.
+type CustomCommands struct {
+	Catalog commands.Catalog
+	Env     commands.Env
+}
+
 func (m *uiModel) commands() []command {
+	out := m.builtinCommands()
+	// The workspace's own commands come last and never shadow a built-in: a
+	// file in a repository must not be able to take /quit away. Both the `/`
+	// list and the dispatcher ask this function, so a name that is offered is a
+	// name that runs — §1's rule for the built-ins, applied to the user's
+	// files.
+	for _, c := range m.custom.Catalog.Commands {
+		if m.shadowed(c.ID) {
+			continue
+		}
+		c := c
+		desc := c.Description
+		if desc == "" {
+			// A command file with no description still has to say something in the
+			// list; its first line is the least surprising summary of itself.
+			desc = c.Body
+			if i := strings.IndexByte(desc, '\n'); i >= 0 {
+				desc = desc[:i]
+			}
+			desc = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(desc), "#"))
+		}
+		if c.ArgumentHint != "" {
+			desc += " " + c.ArgumentHint
+		}
+		out = append(out, command{name: c.ID, desc: desc, takesArg: true, run: func(m *uiModel) tea.Cmd {
+			return m.expandCommand(c, "")
+		}})
+	}
+	return out
+}
+
+// shadowed reports a command file whose name a built-in already uses.
+func (m *uiModel) shadowed(name string) bool {
+	for _, b := range m.builtinCommands() {
+		if b.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *uiModel) builtinCommands() []command {
 	return []command{
 		{name: "setup", desc: i18n.T("choose a provider (local ones need no key)"), run: func(m *uiModel) tea.Cmd {
 			return m.openSetup()
@@ -2047,6 +2107,13 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.dropPendingImage()
 				return m, nil
 			}
+			// A command from the workspace is a prompt with holes in it, and it
+			// goes to the model the way a typed prompt does. Matched here rather
+			// than in the switch because `/review src/a.go` is a command with an
+			// argument, and the switch only ever sees whole lines.
+			if c, args, ok := m.customCommand(text); ok {
+				return m, m.expandCommand(c, args)
+			}
 			switch text {
 			case "/quit", "/exit":
 				return m, m.quitCmd()
@@ -2270,30 +2337,25 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// on screen.
 				return m, nil
 			}
-			// Every picture the turn carries is written to the transcript here, and
-			// only here. A pending one was already drawn in the strip above the
-			// input; drawing it again would put two copies of the same picture on
-			// screen, and dropping the attachment would remove one and leave the
-			// other. This is the moment it joins the conversation.
-			m.showPreviews(imgs)
-			// The mark goes in before the previews, so its idx points at the first
-			// of them and a rewind truncates the whole turn away together: the
-			// pictures, the prompt that sent them, and the reply. Were the mark
-			// recorded after the previews they would survive the cut and stay on
-			// screen describing a turn that no longer exists.
-			m.promptMarks = append(m.promptMarks,
-				promptMark{text: text, idx: len(m.history), images: imgs})
-			m.history = append(m.history, line{kindUser, text})
-			m.historyDirty = true
-			m.busy = true
-			// The pictures have left the pending strip for the transcript, so the
-			// rows it was holding go back before the viewport is re-synced against
-			// them.
-			m.layout()
-			m.followVP()
-			m.savePrompt(text)
-			return m, m.startTurn(text, imgs)
+			return m, m.beginTurn(text, imgs)
 		}
+	case commandExpandedMsg:
+		if msg.err != nil {
+			// A command that cannot be filled in is a line in the transcript, not
+			// a turn: sending a half-expanded prompt to the model would ask it
+			// about `!`git diff`` as if it were prose.
+			m.history = append(m.history, line{kindSys, "/" + msg.name + ": " + msg.err.Error()})
+			m.historyDirty = true
+			m.followVP()
+			return m, nil
+		}
+		// What was substituted is worth a line: a file cut at the limit or a
+		// `!`cmd`` that ran are things the user has to be able to know about
+		// without reading the prompt that was sent.
+		for _, n := range msg.notes {
+			m.history = append(m.history, line{kindSys, "/" + msg.name + ": " + n})
+		}
+		return m, m.beginTurn(msg.prompt, nil)
 	case imageAttachedMsg:
 		if msg.err != nil {
 			// Not reported here: a path the user is midway through typing will
@@ -5245,7 +5307,7 @@ func (r Resume) sessionToOpen() string {
 	return r.ID
 }
 
-func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, resume Resume, loading *discover.Launch) error {
+func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch) error {
 	if len(pool) == 0 {
 		pool = []config.Provider{p}
 	}
@@ -5254,6 +5316,7 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 	// before the first turn anyway.
 	m := InitialModel(nil, nil, p, agentTools, readOnlyTools, toolNames, yoloTools)
 	m.skillLines = skillLines
+	m.custom = custom
 	m.pool = pool
 	m.ctx = ctx
 	m.mcpToolsets = mcpToolsets
@@ -5467,4 +5530,75 @@ func (m *uiModel) rebuildRunner() tea.Cmd {
 	}
 	m.runner = r
 	return nil
+}
+
+// beginTurn writes a prompt into the transcript and starts the turn that answers
+// it. It is one function because a prompt arrives from two places — the input,
+// and a command that expanded into one — and the order of the steps is the
+// invariant a rewind depends on: the mark goes in before the pictures, so its
+// index points at the first of them and a cut takes the whole turn away.
+// customCommand splits `/name rest` and answers whether a command file owns the
+// name. A built-in name is never handed back: `builtinCommands` is checked
+// first here as well as in the list, because the two must agree about which
+// name means what.
+func (m *uiModel) customCommand(text string) (commands.Command, string, bool) {
+	if !strings.HasPrefix(text, "/") {
+		return commands.Command{}, "", false
+	}
+	rest := strings.TrimPrefix(text, "/")
+	name, args, _ := strings.Cut(rest, " ")
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" || m.shadowed(name) {
+		return commands.Command{}, "", false
+	}
+	c, ok := m.custom.Catalog.ByID(name)
+	return c, strings.TrimSpace(args), ok
+}
+
+// commandExpandedMsg carries a command's prompt back from the goroutine that
+// read its files and ran its shell substitutions.
+type commandExpandedMsg struct {
+	name   string
+	prompt string
+	notes  []string
+	err    error
+}
+
+// expandCommand fills a command in off the event loop: `@file` reads the disk
+// and !`cmd` starts a process, and either on the update path freezes the
+// interface on the keystroke that asked for it.
+func (m *uiModel) expandCommand(c commands.Command, args string) tea.Cmd {
+	env := m.custom.Env
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		prompt, notes, err := c.Expand(ctx, args, env)
+		return commandExpandedMsg{name: c.ID, prompt: prompt, notes: notes, err: err}
+	}
+}
+
+func (m *uiModel) beginTurn(text string, imgs []imgprev.Attachment) tea.Cmd {
+	// Every picture the turn carries is written to the transcript here, and
+	// only here. A pending one was already drawn in the strip above the
+	// input; drawing it again would put two copies of the same picture on
+	// screen, and dropping the attachment would remove one and leave the
+	// other. This is the moment it joins the conversation.
+	m.showPreviews(imgs)
+	// The mark goes in before the previews, so its idx points at the first
+	// of them and a rewind truncates the whole turn away together: the
+	// pictures, the prompt that sent them, and the reply. Were the mark
+	// recorded after the previews they would survive the cut and stay on
+	// screen describing a turn that no longer exists.
+	m.promptMarks = append(m.promptMarks,
+		promptMark{text: text, idx: len(m.history), images: imgs})
+	m.history = append(m.history, line{kindUser, text})
+	m.historyDirty = true
+	m.busy = true
+	// The pictures have left the pending strip for the transcript, so the
+	// rows it was holding go back before the viewport is re-synced against
+	// them.
+	m.layout()
+	m.followVP()
+	m.savePrompt(text)
+	return m.startTurn(text, imgs)
 }

@@ -268,7 +268,7 @@ func parseSkill(path, id string) (Skill, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 
-	fm, body := splitFrontmatter(text)
+	fm, body := SplitFrontmatter(text)
 	var meta frontmatter
 	if strings.TrimSpace(fm) != "" {
 		if err := yaml.Unmarshal([]byte(fm), &meta); err != nil {
@@ -308,9 +308,14 @@ type frontmatter struct {
 	Metadata               map[string]any `yaml:"metadata"`
 }
 
-// splitFrontmatter returns the YAML between the opening and closing --- lines,
+// SplitFrontmatter returns the YAML between the opening and closing --- lines,
 // and the body after it. A file with no frontmatter is all body.
-func splitFrontmatter(text string) (string, string) {
+//
+// It is exported because a slash command is the same shape as a skill — a
+// frontmatter block and a body — and a second splitter for the second kind of
+// file would be a second answer to "where does the frontmatter end", drifting
+// on the file that starts with a horizontal rule.
+func SplitFrontmatter(text string) (string, string) {
 	if !strings.HasPrefix(text, "---\n") {
 		return "", text
 	}

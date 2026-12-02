@@ -146,9 +146,9 @@ func TestSplitFrontmatter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fm, body := splitFrontmatter(tc.in)
+			fm, body := SplitFrontmatter(tc.in)
 			if fm != tc.fm || body != tc.body {
-				t.Errorf("splitFrontmatter(%q) = %q, %q; want %q, %q", tc.in, fm, body, tc.fm, tc.body)
+				t.Errorf("SplitFrontmatter(%q) = %q, %q; want %q, %q", tc.in, fm, body, tc.fm, tc.body)
 			}
 		})
 	}
