@@ -29,11 +29,13 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/editor/editor"
 	"github.com/dedomorozoff/dmcode/internal/editor/syntax"
 	"github.com/dedomorozoff/dmcode/internal/editor/vcs"
+	"github.com/dedomorozoff/dmcode/internal/host"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
 	"github.com/dedomorozoff/dmcode/internal/imgprev"
 	"github.com/dedomorozoff/dmcode/internal/llm"
 	"github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
+	"github.com/dedomorozoff/dmcode/internal/textround"
 	"github.com/dedomorozoff/dmcode/internal/todo"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 
@@ -200,7 +202,7 @@ type deltaMsg = spoken
 // what also covers a provider whose finalised text is not a prefix-extension of
 // its deltas at all — there is nothing to trim, and appending the whole thing
 // would duplicate the reply again.
-type turnText struct{ streamed string }
+type turnText struct{ r textround.Round }
 
 // spoken is what one text part asks the transcript to do.
 type spoken struct {
@@ -219,33 +221,8 @@ var nothing = spoken{}
 // carried the text, a delta of the missing suffix when the provider appended
 // something at the end, and a replacement of the round when the two disagree.
 func (t *turnText) add(text string, partial bool) spoken {
-	if partial {
-		if text == "" {
-			return nothing
-		}
-		t.streamed += text
-		return spoken{text: text}
-	}
-	// The round ends here, whatever the comparison below decides — including
-	// when the response carried no text at all, which is what a round that was
-	// nothing but a tool call looks like. Skipping the reset in that case would
-	// leave the next round comparing itself against this one's prose.
-	streamed := t.streamed
-	t.streamed = ""
-	if text == "" {
-		return nothing
-	}
-	switch {
-	case streamed == text:
-		return nothing
-	case streamed == "":
-		// Nothing was streamed, so this is the only copy there will be.
-		return spoken{text: text}
-	case strings.HasPrefix(text, streamed):
-		return spoken{text: text[len(streamed):]}
-	default:
-		return spoken{text: text, replace: true}
-	}
+	d, replace := t.r.Add(text, partial)
+	return spoken{text: d, replace: replace}
 }
 
 // toolPart is a tool call or a tool result an event carried alongside its text.
@@ -5422,13 +5399,7 @@ func (m *uiModel) runnerConfig(a adkagent.Agent) runner.Config {
 // runnerConfigFor is the same settings from values a goroutine already owns,
 // rather than from the model it cannot safely read.
 func runnerConfigFor(svc session.Service, a adkagent.Agent, exactWindow int) runner.Config {
-	return runner.Config{
-		AppName:           "dmcode",
-		Agent:             a,
-		SessionService:    svc,
-		AutoCreateSession: true,
-		Compaction:        compactionConfigFor(exactWindow),
-	}
+	return host.RunnerConfig(a, svc, exactWindow)
 }
 
 // applyWindow re-reads the context size for a model and records whether it was
@@ -5480,27 +5451,7 @@ func (m *uiModel) compactionConfig() *compaction.Config {
 // compactionConfigFor is the same decision from an exact window a goroutine
 // already carries, so a model switch and an in-place rebuild cannot disagree.
 func compactionConfigFor(exactWindow int) *compaction.Config {
-	// The exact size, never the display fallback: a threshold decides when the
-	// user's own conversation gets rewritten, and that is not a decision to
-	// make from an assumed number.
-	if exactWindow <= 0 {
-		return nil
-	}
-	// 70% rather than 90%: the summary itself has to fit in what is left, and
-	// the turn that triggered compaction still has to fit its own answer.
-	threshold := exactWindow * 7 / 10
-	if threshold < 1000 {
-		return nil
-	}
-	return &compaction.Config{
-		TokenThreshold: threshold,
-		// The raw tail. Large enough to hold the turn in progress and the tool
-		// result it is waiting on — the question being answered is summarised
-		// away otherwise, which is the one failure this setting exists to
-		// prevent — and small enough that the summary is the bulk of the
-		// prompt rather than a decoration on top of it.
-		EventRetentionSize: 8,
-	}
+	return host.CompactionConfig(exactWindow)
 }
 
 // rebuildRunner re-creates the agent for the current mode and directory, keeping
