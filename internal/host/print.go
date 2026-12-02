@@ -160,11 +160,13 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 		if resp.Content == nil {
 			continue
 		}
-		// One call is one round trip, not one streamed chunk. The adapter
-		// yields every delta as its own response and closes the round with a
-		// finalised one, so counting responses would report a three-chunk
-		// answer as three model calls and make --max-turns meaningless.
-		if !resp.Partial {
+		// One call is one round trip, not one event. A streamed answer arrives
+		// as a partial per delta and is closed by one aggregated response that
+		// sets TurnComplete, and a tool's own result arrives as a non-partial
+		// event of its own — counting events therefore reported a tool round
+		// trip as two model calls, and would have made --max-turns stop at half
+		// the number the user asked for.
+		if !resp.Partial && resp.TurnComplete && resp.Content.Role == genai.RoleModel {
 			res.Calls++
 		}
 		// Usage is read from every response and the largest count kept: a

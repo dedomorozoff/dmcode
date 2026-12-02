@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"flag"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/dedomorozoff/dmcode/internal/perm"
 )
 
 // The usage a shell sees is the only place -s can be discovered: it is taken
@@ -128,5 +131,21 @@ func TestTakeResumeFlagDoesNotEatAPositional(t *testing.T) {
 	}
 	if res.ID != "sess-42" {
 		t.Errorf("id = %q, want sess-42", res.ID)
+	}
+}
+
+// The exit code is the only thing a script reads when it does not parse the
+// answer, so the distinction between "the turn failed" and "the policy refused
+// something" has to survive the trip out of run().
+func TestExitCodeSeparatesThePolicyFromAFailure(t *testing.T) {
+	if got := exitCode(fmt.Errorf("the endpoint refused the key")); got != 1 {
+		t.Errorf("a plain failure exits %d, want 1", got)
+	}
+	if got := exitCode(&perm.Blocked{Count: 2}); got != 2 {
+		t.Errorf("a policy refusal exits %d, want 2", got)
+	}
+	wrapped := fmt.Errorf("turn: %w", &perm.Blocked{Count: 1})
+	if got := exitCode(wrapped); got != 2 {
+		t.Errorf("a wrapped refusal exits %d, want 2", got)
 	}
 }

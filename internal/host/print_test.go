@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +26,8 @@ import (
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/host"
+	"github.com/dedomorozoff/dmcode/internal/perm"
+	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 )
 
 // endpoint is a scripted OpenAI-compatible chat server: one answer per request,
@@ -278,6 +282,74 @@ func TestPrintStopsAtMaxTurns(t *testing.T) {
 	}
 	if res.Calls != 1 {
 		t.Errorf("calls = %d, want 1", res.Calls)
+	}
+}
+
+func TestADeniedCallReachesTheModelAsText(t *testing.T) {
+	// Through the real runner and a real tool set: what a model sees after a
+	// refusal is a function response, and the thing to prove is that it is a
+	// readable refusal rather than an error it would sensibly retry.
+	e := newEndpoint(t,
+		toolCall("list_dir", `{"path":"."}`),
+		prose("I could not look.\n"),
+	)
+	all, err := dmtools.MakeTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listDir tool.Tool
+	for _, tl := range all {
+		if tl.Name() == "list_dir" {
+			listDir = tl
+		}
+	}
+	if listDir == nil {
+		t.Fatal("the tool set has no list_dir")
+	}
+
+	path := filepath.Join(t.TempDir(), "permissions.json")
+	if err := os.WriteFile(path, []byte(`{"rules":[{"action":"read","resource":"*","effect":"deny"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := perm.Load("", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := perm.WrapAll([]tool.Tool{listDir}, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := open(t, newProvider(e), guarded)
+	var out, errOut bytes.Buffer
+	res := host.Print(context.Background(), s, host.PrintOptions{
+		Prompt: "look around", Out: &out, Err: &errOut, Format: host.FormatText,
+	})
+	if res.Err != nil {
+		t.Fatalf("the turn failed: %v", res.Err)
+	}
+	if got := out.String(); got != "I could not look.\n" {
+		t.Errorf("stdout = %q, want the answer", got)
+	}
+	if policy.Denials() != 1 {
+		t.Errorf("denials = %d, want 1", policy.Denials())
+	}
+	// Two round trips: the call that was refused, and the answer about it.
+	// The tool's own result event is not a third — see the counting note in
+	// print.go, which existed because it once was.
+	if res.Calls != 2 {
+		t.Errorf("calls = %d, want 2 (a tool round trip is one call per model round)", res.Calls)
+	}
+
+	// The second request is the model's next round: it has to carry the
+	// refusal, or the model would call the tool again with no idea why.
+	second := messages(t, e.request(t, 1))
+	body, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte("permission denied")) {
+		t.Errorf("the refusal never reached the model:\n%s", body)
 	}
 }
 

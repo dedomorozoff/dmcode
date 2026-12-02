@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/i18n"
 	dmmcp "github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
+	"github.com/dedomorozoff/dmcode/internal/perm"
 	"github.com/dedomorozoff/dmcode/internal/skills"
 	"github.com/dedomorozoff/dmcode/internal/tools"
 	"github.com/dedomorozoff/dmcode/internal/ui"
@@ -138,7 +140,21 @@ func main() {
 // more useful than one that prints when it happened.
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "dmcode: "+err.Error())
-	os.Exit(1)
+	os.Exit(exitCode(err))
+}
+
+// exitCode is the contract a script reads, kept separate from fail so it can be
+// tested without exiting the test process.
+//
+// Exit 2 is the policy's code and only its code: a script that checks for it is
+// asking "did something I asked for not happen because of a rule", and a turn
+// that failed for any other reason is a plain 1.
+func exitCode(err error) int {
+	var blocked *perm.Blocked
+	if errors.As(err, &blocked) {
+		return 2
+	}
+	return 1
 }
 
 // usage prints the flags flag.Parse knows about plus -s, which takeResumeFlag
@@ -279,6 +295,19 @@ func run(opts runOptions) error {
 		return err
 	}
 
+	// The policy sits between the agent and its instruments, and it is loaded
+	// here — before the sub-agent is built, because a delegation that receives
+	// an unguarded set would be the one path around the rules. Rules only
+	// narrow: with no file the session is as autonomous as it has always been.
+	policy, err := perm.Load(mustGetwd(), perm.DefaultPaths(mustGetwd())...)
+	if err != nil {
+		return err
+	}
+	readOnlyTools, err = perm.WrapAll(readOnlyTools, policy)
+	if err != nil {
+		return err
+	}
+
 	// The question tool is built here and in both sets: a decision is not an
 	// edit, so plan mode may ask as well. The broker is handed to the UI, which
 	// registers the side that shows the overlay.
@@ -332,6 +361,19 @@ func run(opts runOptions) error {
 		}
 		yoloTools = append(yoloTools, t)
 	}
+	// Guarded last and all three at once, so no set can be forgotten: the yolo
+	// set is wrapped like the rest, and "no questions asked" does not lift a
+	// deny a user wrote down. Wrapping is idempotent, so the read-only set,
+	// already guarded before the sub-agent was built, is left as it is.
+	if agentTools, err = perm.WrapAll(agentTools, policy); err != nil {
+		return err
+	}
+	if readOnlyTools, err = perm.WrapAll(readOnlyTools, policy); err != nil {
+		return err
+	}
+	if yoloTools, err = perm.WrapAll(yoloTools, policy); err != nil {
+		return err
+	}
 
 	mcpServers, mcpNotes := dmmcp.Load(mustGetwd())
 	mcpNotes = append(mcpNotes, skillNotes...)
@@ -377,7 +419,7 @@ func run(opts runOptions) error {
 	// tools, the store and the compaction threshold are already assembled, so
 	// what changes is who consumes the events.
 	if opts.print != "" {
-		return runPrint(ctx, opts, pool, session.Loading, agentTools, readOnlyTools, yoloTools, mcpToolsets)
+		return runPrint(ctx, opts, pool, session.Loading, agentTools, readOnlyTools, yoloTools, mcpToolsets, policy)
 	}
 	// When the user configured an endpoint the pool holds just that one: the
 	// free endpoints join it later, and only if it fails, so a working key
@@ -408,7 +450,7 @@ func headlessMode(s string) (dmagent.Mode, string, error) {
 // tools, the same store, the same compaction threshold. What differs is the
 // instrument set for the mode — the TUI adds switch_mode itself, because it
 // owns the pending-mode bookkeeping — and who consumes the events.
-func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, loading *discover.Launch, actTools, planTools, yoloTools []tool.Tool, toolsets []tool.Toolset) error {
+func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, loading *discover.Launch, actTools, planTools, yoloTools []tool.Tool, toolsets []tool.Toolset, policy *perm.Set) error {
 	format, err := host.ParseFormat(opts.format)
 	if err != nil {
 		return err
@@ -487,7 +529,33 @@ func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, load
 		Model:    pool[0].Model,
 		Mode:     label,
 	})
-	return res.Err
+	if res.Err != nil {
+		// A failed turn is exit 1 whatever the policy did: the failure is what
+		// the run was about. The refusals are still reported, because a script
+		// whose turn failed partly because a rule took a tool away should be
+		// able to see that without reading the transcript.
+		reportRefusals(policy)
+		return res.Err
+	}
+	if n := refusedBy(policy); n > 0 {
+		return &perm.Blocked{Count: n}
+	}
+	return nil
+}
+
+// refusedBy is a nil-safe read of the refusal count: main builds a Set always,
+// but a caller with no policy is not an error worth a special case.
+func refusedBy(policy *perm.Set) int {
+	if policy == nil {
+		return 0
+	}
+	return policy.Denials()
+}
+
+func reportRefusals(policy *perm.Set) {
+	if n := refusedBy(policy); n > 0 {
+		fmt.Fprintf(os.Stderr, "dmcode: %d call(s) were refused by the permission rules\n", n)
+	}
 }
 
 // mustGetwd returns the current directory, or "." when the platform refuses to

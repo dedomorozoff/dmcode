@@ -24,3 +24,6 @@ tmp/
 i18n.new
 .dmcode-editor-session.json
 .superpowers/
+
+# A personal permissions file: the project's rules are shared, this one is not.
+.dmcode/permissions.local.json

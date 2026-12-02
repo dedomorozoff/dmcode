@@ -1,0 +1,149 @@
+package perm
+
+import (
+	"fmt"
+
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/tool"
+	"google.golang.org/adk/v2/tool/toolutils"
+	"google.golang.org/genai"
+)
+
+// runnable is what the framework actually calls. `tool.Tool` is only the name,
+// the description and the long-running flag; the declaration and the call live
+// on this wider interface, which the ADK asserts for at call time.
+type runnable interface {
+	tool.Tool
+	Declaration() *genai.FunctionDeclaration
+	Run(ctx agent.Context, args any) (map[string]any, error)
+}
+
+// WrapAll guards a whole tool set. It is the only entry point on purpose: a
+// caller that wrapped some tools and not others would be a policy with a gap,
+// and nothing downstream could tell.
+func WrapAll(ts []tool.Tool, s *Set) ([]tool.Tool, error) {
+	if s == nil || len(s.rules) == 0 {
+		return ts, nil
+	}
+	out := make([]tool.Tool, 0, len(ts))
+	for _, t := range ts {
+		// Already guarded: wrapping again would be a second check and a second
+		// entry in the refusal count for one call. It also lets main wrap a set
+		// early — before the sub-agent is built from it — and wrap the whole
+		// set again at the end without caring which tools came from where.
+		if _, ok := t.(*guarded); ok {
+			out = append(out, t)
+			continue
+		}
+		c, ok := Classify(t.Name())
+		if !ok {
+			return nil, fmt.Errorf("perm: tool %q has no permission class — add it to perm/classify.go", t.Name())
+		}
+		r, ok := t.(runnable)
+		if !ok {
+			return nil, fmt.Errorf("perm: tool %q cannot be guarded: it has no Declaration or Run", t.Name())
+		}
+		out = append(out, &guarded{runnable: r, class: c, set: s})
+	}
+	return out, nil
+}
+
+// guarded is the decorator. It embeds the tool rather than copying its methods,
+// which is what makes `Declaration()` the inner tool's own: a decorator that
+// rebuilt the schema would put a different declaration on the wire than the one
+// the tool answers to, and the model would call arguments that do not exist.
+// `TestTheGuardedToolKeepsItsDeclaration` is the guard.
+//
+// The cost of embedding an interface is that anything the inner tool implements
+// outside `runnable` — a `ProcessRequest`, say — is not promoted. dmcode's tools
+// do not implement one, and `WrapAll` refuses a tool that is not runnable rather
+// than guarding it badly. A tool that grows such a method will show up as a
+// failure to start, which is the right moment to decide what the wrapper owes it.
+type guarded struct {
+	runnable
+	class Class
+	set   *Set
+}
+
+// ProcessRequest is where the guard would have died quietly. The framework
+// requires every tool in the set to implement it and then calls `Run` on
+// whatever the tool filed in the request — and a function tool's own
+// `ProcessRequest` is exactly `toolutils.PackTool(req, itself)`. Delegating to
+// the inner tool would therefore put the *unguarded* tool on the wire: the
+// decorator would exist, every unit test that called `Run` directly would pass,
+// and no rule would ever run in a real session.
+//
+// So the wrapper packs itself. That is the whole of its ProcessRequest, which
+// is faithful for the tools dmcode guards — they are function tools, and theirs
+// is the same call. A tool that needs a different one has to be guarded at
+// another layer rather than here.
+//
+// `TestTheGuardedToolIsWhatTheRequestCarries` is the guard on this guard.
+func (g *guarded) ProcessRequest(_ agent.Context, req *model.LLMRequest) error {
+	return toolutils.PackTool(req, g)
+}
+
+func (g *guarded) Run(ctx agent.Context, args any) (map[string]any, error) {
+	resources := g.resources(args)
+	if d := g.set.Check(g.class.Action, resources...); d != nil {
+		g.set.Refuse()
+		// Text, not an error — see the package comment. The three fields are
+		// the whole of what a model needs to stop: what was refused, that
+		// asking again will be refused again, and what to do instead.
+		return map[string]any{
+			"denied":       d.Error(),
+			"do_not_retry": true,
+			"what_to_do":   "This is the user's own policy, not a transient failure. Do not call this tool again with the same arguments. Say what you wanted to do and why, and let the user change the rule if they agree.",
+		}, nil
+	}
+	return g.runnable.Run(ctx, args)
+}
+
+// resources reads the arguments the class names. A missing argument yields the
+// empty string rather than nothing, so an action-wide rule still reaches a call
+// whose arguments the model left out — the tool will reject that call itself,
+// and until it does, the policy has no business guessing.
+func (g *guarded) resources(args any) []string {
+	if len(g.class.Args) == 0 {
+		return nil
+	}
+	m, ok := args.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(g.class.Args))
+	for _, name := range g.class.Args {
+		out = append(out, stringsFrom(m[name])...)
+	}
+	return out
+}
+
+// stringsFrom is the one place a value becomes a resource. The framework hands
+// the tool a map of decoded JSON, so a string and a list of strings are the two
+// shapes that arrive; anything else is stringified rather than dropped, because
+// a resource silently missing from the check is a call that runs unguarded.
+func stringsFrom(v any) []string {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case string:
+		return []string{x}
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, e := range x {
+			switch s := e.(type) {
+			case string:
+				out = append(out, s)
+			case nil:
+			default:
+				out = append(out, fmt.Sprint(s))
+			}
+		}
+		return out
+	default:
+		return []string{fmt.Sprint(x)}
+	}
+}
