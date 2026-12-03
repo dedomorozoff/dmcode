@@ -397,6 +397,9 @@ type uiModel struct {
 	prog       *tea.Program
 	toolNames  []string
 	skillLines []string
+	// agentLines is the workspace's own agent definitions, for /agents. A display
+	// list, like skillLines: the delegation tool carries its own catalogue.
+	agentLines []string
 	// custom is the workspace's own slash commands, handed over by main. The
 	// zero value is an interface with no commands, which is what every test and
 	// every workspace without a command folder gets.
@@ -1375,6 +1378,18 @@ func (m *uiModel) builtinCommands() []command {
 			m.followVP()
 			return nil
 		}},
+		{name: "agents", desc: i18n.T("list the workspace's own agents"), run: func(m *uiModel) tea.Cmd {
+			if len(m.agentLines) == 0 {
+				m.history = append(m.history, line{kindSys, i18n.T("no agents defined — a Markdown file in .dmcode/agents becomes one")})
+			} else {
+				for _, a := range m.agentLines {
+					m.history = append(m.history, line{kindSys, "· " + a})
+				}
+			}
+			m.historyDirty = true
+			m.followVP()
+			return nil
+		}},
 		{name: "debug", desc: i18n.T("diagnostics for the transcript renderer"), run: func(m *uiModel) tea.Cmd {
 			m.showDebug()
 			return nil
@@ -2125,7 +2140,7 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					line{kindSys, i18n.T("ctrl+e — the editor; inside it F1 — editor keys, ctrl+e or ctrl+q — back here")},
 					line{kindSys, i18n.T("proxy: /proxy opens a dialog · /proxy <url> sets it directly · /proxy off stops it")},
 					line{kindSys, i18n.T("image: /image <path> attaches a picture · a dropped path is taken from the prompt · ctrl+v pastes one from the clipboard · /unimage drops the last")},
-					line{kindSys, "/setup, /models, /model <id>, /history, /copy, /editor, /sidebar, /mode, /cd <path>, /new [name], /sessions, /resume <id>, /rewind, /compact, /skills, /quit"})
+					line{kindSys, "/setup, /models, /model <id>, /history, /copy, /editor, /sidebar, /mode, /cd <path>, /new [name], /sessions, /resume <id>, /rewind, /compact, /skills, /agents, /quit"})
 				m.historyDirty = true
 				m.followVP()
 				return m, nil
@@ -2158,6 +2173,17 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					for _, s := range m.skillLines {
 						m.history = append(m.history, line{kindSys, "· " + s})
+					}
+				}
+				m.historyDirty = true
+				m.followVP()
+				return m, nil
+			case "/agents":
+				if len(m.agentLines) == 0 {
+					m.history = append(m.history, line{kindSys, i18n.T("no agents defined — a Markdown file in .dmcode/agents becomes one")})
+				} else {
+					for _, a := range m.agentLines {
+						m.history = append(m.history, line{kindSys, "· " + a})
 					}
 				}
 				m.historyDirty = true
@@ -5307,7 +5333,7 @@ func (r Resume) sessionToOpen() string {
 	return r.ID
 }
 
-func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch) error {
+func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch) error {
 	if len(pool) == 0 {
 		pool = []config.Provider{p}
 	}
@@ -5316,6 +5342,7 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 	// before the first turn anyway.
 	m := InitialModel(nil, nil, p, agentTools, readOnlyTools, toolNames, yoloTools)
 	m.skillLines = skillLines
+	m.agentLines = agentLines
 	m.custom = custom
 	m.pool = pool
 	m.ctx = ctx

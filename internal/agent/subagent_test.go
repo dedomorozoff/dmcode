@@ -11,6 +11,7 @@ import (
 
 	"github.com/dedomorozoff/dmcode/internal/ask"
 	"github.com/dedomorozoff/dmcode/internal/config"
+	"github.com/dedomorozoff/dmcode/internal/subagents"
 )
 
 // named builds a no-op tool with a given name, so a test can describe an
@@ -62,7 +63,7 @@ func TestSubAgentCannotDelegateFurther(t *testing.T) {
 
 // TestSubAgentToolIsNamed: the sidebar lists what the agent can reach.
 func TestSubAgentToolIsNamed(t *testing.T) {
-	tl, err := SubAgentTool(nil, []tool.Tool{named(t, "read_file")}, nil)
+	tl, err := SubAgentTool(nil, []tool.Tool{named(t, "read_file")}, subagents.Catalog{}, nil)
 	if err != nil {
 		t.Fatalf("SubAgentTool: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestSubAgentToolIsNamed(t *testing.T) {
 // startup path.
 func TestSubAgentWithNoProviderReportsRatherThanPanics(t *testing.T) {
 	h := &subRunner{timeout: subDefaultTimeout}
-	if _, err := h.buildModel(context.Background()); err == nil {
+	if _, err := h.buildModel(context.Background(), config.Provider{}); err == nil {
 		t.Error("buildModel reported success with no provider configured")
 	}
 }

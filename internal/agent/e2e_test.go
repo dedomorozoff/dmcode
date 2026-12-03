@@ -49,6 +49,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/llm"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
 	"github.com/dedomorozoff/dmcode/internal/skills"
+	"github.com/dedomorozoff/dmcode/internal/subagents"
 	"github.com/dedomorozoff/dmcode/internal/todo"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 )
@@ -176,7 +177,7 @@ func toolSet(t *testing.T) []tool.Tool {
 		t.Fatal(err)
 	}
 	tools = append(tools, skillTool)
-	subTool, err := dmagent.SubAgentTool(nil, tools, nil)
+	subTool, err := dmagent.SubAgentTool(nil, tools, subagents.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +209,7 @@ func planToolSet(t *testing.T) []tool.Tool {
 		t.Fatal(err)
 	}
 	tools = append(tools, skillTool)
-	subTool, err := dmagent.SubAgentTool(nil, tools, nil)
+	subTool, err := dmagent.SubAgentTool(nil, tools, subagents.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

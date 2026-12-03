@@ -31,6 +31,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/llm"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
+	"github.com/dedomorozoff/dmcode/internal/subagents"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 )
 
@@ -75,7 +76,7 @@ func cancelToolSet(t *testing.T, sub []config.Provider) []tool.Tool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subTool, err := dmagent.SubAgentTool(sub, tools, nil)
+	subTool, err := dmagent.SubAgentTool(sub, tools, subagents.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

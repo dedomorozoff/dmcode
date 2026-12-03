@@ -33,6 +33,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/memsession"
 	"github.com/dedomorozoff/dmcode/internal/perm"
 	"github.com/dedomorozoff/dmcode/internal/skills"
+	"github.com/dedomorozoff/dmcode/internal/subagents"
 	"github.com/dedomorozoff/dmcode/internal/tools"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 	"github.com/dedomorozoff/dmcode/internal/ui"
@@ -357,11 +358,31 @@ func run(opts runOptions) error {
 	readOnlyTools = append(readOnlyTools, skillTool)
 	skillNotes := append([]string(nil), catalog.Notes...)
 
+	// The workspace's own agent definitions. Discovered here because the
+	// delegation tool's description is the only place a model learns the ids,
+	// and because /agents shows the same list: two discoveries would be two
+	// answers to "what agents does this workspace have".
+	agentCatalog := subagents.Discover(mustGetwd())
+	for _, note := range agentCatalog.Notes {
+		fmt.Fprintln(os.Stderr, "dmcode: "+note)
+	}
+	// A definition that names a tool the session does not have is reported at
+	// startup as well as in the delegation's result: the first is where it can
+	// still be fixed, the second is where it matters.
+	for _, a := range agentCatalog.Agents {
+		if len(a.Tools) == 0 {
+			continue
+		}
+		if _, unknown := subagents.Restrict(readOnlyTools, a.Tools); len(unknown) > 0 {
+			fmt.Fprintf(os.Stderr, "dmcode: agent %s names tools this session does not have: %s\n", a.ID, strings.Join(unknown, ", "))
+		}
+	}
+
 	// The delegation tool is built against the read-only set: a sub-agent that
 	// could write would be a second agent editing the workspace while the user
 	// watches one turn. It goes in both sets because delegating research is
 	// exactly what plan mode needs.
-	subTool, err := dmagent.SubAgentTool(pool, readOnlyTools, subNotifier)
+	subTool, err := dmagent.SubAgentTool(pool, readOnlyTools, agentCatalog, subNotifier)
 	if err != nil {
 		return err
 	}
@@ -449,6 +470,26 @@ func run(opts runOptions) error {
 		}
 		skillLines = append(skillLines, line)
 	}
+	// One row per definition, in the order the file says it: what it is, how it
+	// is meant to be used, which model and which tools it narrows to.
+	agentLines := make([]string, 0, len(agentCatalog.Agents))
+	for _, a := range agentCatalog.Agents {
+		line := a.ID
+		if a.Name != "" && a.Name != a.ID {
+			line += " — " + a.Name
+		}
+		line += " · " + string(a.Mode)
+		if a.Model != "" {
+			line += " · model " + a.Model
+		}
+		if len(a.Tools) > 0 {
+			line += " · " + strings.Join(a.Tools, ", ")
+		}
+		if a.Description != "" {
+			line += " — " + a.Description
+		}
+		agentLines = append(agentLines, line)
+	}
 	// The workspace's own slash commands. Both capabilities they need are built
 	// here, and both are the ones the agent's tools already use: a file is read
 	// through the workspace boundary, and a !`cmd` goes through the permission
@@ -485,7 +526,7 @@ func run(opts runOptions) error {
 	// never pays for a probe of candidates it does not need.
 	// A GGUF load is still running when the interface appears; the UI shows it
 	// loading and swaps the provider in when it answers.
-	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading)
+	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading)
 }
 
 // headlessMode maps --mode onto the agent mode and the label the result
