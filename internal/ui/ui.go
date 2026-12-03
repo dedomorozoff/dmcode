@@ -37,6 +37,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
 	"github.com/dedomorozoff/dmcode/internal/textround"
+	"github.com/dedomorozoff/dmcode/internal/theme"
 	"github.com/dedomorozoff/dmcode/internal/todo"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 
@@ -1307,6 +1308,14 @@ func (m *uiModel) builtinCommands() []command {
 		{name: "lang", desc: i18n.T("interface language"), run: func(m *uiModel) tea.Cmd {
 			return m.openLangPicker()
 		}},
+		{name: "theme", takesArg: true, desc: i18n.T("colours: /theme auto · dark · light"), run: func(m *uiModel) tea.Cmd {
+			// Bare /theme is a status line rather than a guess: the three modes
+			// look identical to someone who has never seen the other two, and a
+			// command that silently picks one is a command that changed something
+			// the user did not ask for.
+			m.statusText = fmt.Sprintf(i18n.T("theme: %s — /theme auto · dark · light"), string(theme.ActiveMode()))
+			return nil
+		}},
 		{name: "help", desc: i18n.T("show the hotkeys"), run: func(m *uiModel) tea.Cmd {
 			m.history = append(m.history,
 				line{kindSys, i18n.T("ctrl+p — commands · ctrl+b — panel · ctrl+y — copy reply · ctrl+l — clear · ctrl+n — new session")},
@@ -1491,7 +1500,7 @@ func (m *uiModel) Init() tea.Cmd {
 	// The workspace exists from the first frame — the terminal, the tree and
 	// the git panel are one key (or one status-bar icon) away — but every
 	// panel starts closed: the first screen is the chat, not furniture.
-	return tea.Batch(textinput.Blink, m.spin.Tick, tea.RequestWindowSize, m.toolCheckCmd(), m.ensureEditor(), m.ggufLoadCmd(), m.gitStatusCmd())
+	return tea.Batch(textinput.Blink, m.spin.Tick, tea.RequestWindowSize, tea.RequestBackgroundColor, m.toolCheckCmd(), m.ensureEditor(), m.ggufLoadCmd(), m.gitStatusCmd())
 }
 
 // ggufLoadCmd waits for the background model load and reports the outcome.
@@ -1773,6 +1782,14 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// batched with the textinput's own command at the tail.
 	var extra tea.Cmd
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		// The terminal answered the question /theme auto exists to ask. The
+		// palette switches only under auto; an explicit choice was the user's,
+		// and a light terminal does not overrule it.
+		if theme.SetDark(msg.IsDark()) {
+			m.historyDirty = true
+		}
+		return m, nil
 	case tea.ColorProfileMsg:
 		// Recorded because an image preview is drawn in whatever the terminal can
 		// actually show: truecolor escapes sent to a 16-colour terminal come out
@@ -2187,18 +2204,18 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The old session is kept rather than wiped: /sessions brings it
 			// back, so a /new pressed by mistake costs one keypress, not a
 			// conversation.
-			if arg, ok := strings.CutPrefix(text, "/new"); ok {
+			if arg, ok := commandArg(text, "/new"); ok {
 				if m.busy {
 					return m, nil
 				}
-				m.newSession(strings.TrimSpace(arg))
+				m.newSession(arg)
 				return m, nil
 			}
-			if arg, ok := strings.CutPrefix(text, "/todo"); ok {
+			if arg, ok := commandArg(text, "/todo"); ok {
 				// "todo clear" empties the list; anything after the word is a
 				// subcommand this build does not have, and saying so beats
 				// silently printing the plan.
-				if strings.TrimSpace(arg) == "clear" {
+				if arg == "clear" {
 					todo.Default.Clear()
 					m.statusText = i18n.T("the plan is empty")
 					m.history = append(m.history, line{kindSys, i18n.T("the plan is empty")})
@@ -2206,18 +2223,18 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.followVP()
 					return m, nil
 				}
-				if rest := strings.TrimSpace(arg); rest != "" {
+				if arg != "" {
 					m.statusText = i18n.T("usage: /todo, /todo clear")
 					return m, nil
 				}
 				m.showPlan()
 				return m, nil
 			}
-			if arg, ok := strings.CutPrefix(text, "/rewind"); ok {
+			if arg, ok := commandArg(text, "/rewind"); ok {
 				if m.busy {
 					return m, nil
 				}
-				switch strings.ToLower(strings.TrimSpace(arg)) {
+				switch strings.ToLower(arg) {
 				case "", "both":
 					m.rewind()
 				case "chat", "conversation":
@@ -2229,66 +2246,60 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
-			if arg, ok := strings.CutPrefix(text, "/resume"); ok {
+			if arg, ok := commandArg(text, "/resume"); ok {
 				if m.busy {
 					return m, nil
 				}
-				m.switchSession(strings.TrimSpace(arg))
+				m.switchSession(arg)
 				return m, nil
 			}
-			if _, ok := strings.CutPrefix(text, "/sessions"); ok {
+			if _, ok := commandArg(text, "/sessions"); ok {
 				if m.busy {
 					return m, nil
 				}
 				return m, m.openSessions()
 			}
-			if arg, ok := strings.CutPrefix(text, "/mode"); ok {
+			if arg, ok := commandArg(text, "/mode"); ok {
 				if m.busy {
 					return m, nil
 				}
-				return m, m.setMode(strings.TrimPrefix(strings.TrimSpace(arg), " "))
+				return m, m.setMode(arg)
+			}
+			if arg, ok := commandArg(text, "/theme"); ok {
+				return m, m.setTheme(arg)
 			}
 			// /proxy keeps the typed fast paths (a URL, "off", "no <list>") working
 			// beside the dialog, so a user who knows the syntax is not forced through
 			// a menu. The prefix has to be cut here: handing the whole line to
 			// applyProxy would try to parse "/proxy" as part of the address.
-			if arg, ok := strings.CutPrefix(text, "/proxy"); ok {
-				arg = strings.TrimSpace(arg)
+			if arg, ok := commandArg(text, "/proxy"); ok {
 				if arg == "" {
 					return m, m.openProxy()
 				}
 				return m, m.applyProxy(arg)
 			}
-			if arg, ok := strings.CutPrefix(text, "/cd"); ok {
+			if arg, ok := commandArg(text, "/cd"); ok {
 				if m.busy {
 					return m, nil
 				}
 				// Bare /cd opens the folder browser; /cd <path> keeps the typed
 				// fast path, like /proxy's split between dialog and syntax.
-				if strings.TrimSpace(arg) == "" {
+				if arg == "" {
 					return m, m.openDirPick()
 				}
-				return m, m.changeDir(strings.TrimSpace(arg))
+				return m, m.changeDir(arg)
 			}
-			if arg, ok := strings.CutPrefix(text, "/export"); ok {
-				// " /export x" is the command; "/exporter" is a prompt like any
-				// other, which is the same trap /debug had.
-				if arg != "" && !strings.HasPrefix(arg, " ") {
-					return m, nil
-				}
+			if arg, ok := commandArg(text, "/export"); ok {
 				return m, m.exportCmd(arg)
 			}
-			if arg, ok := strings.CutPrefix(text, "/image"); ok {
+			if arg, ok := commandArg(text, "/image"); ok {
 				// An attach does not start a turn, so this one is allowed while
 				// busy: a user who has just been shown a failure mid-turn is
 				// exactly the user who wants to try a different picture next.
 				return m, m.attachImageCmd(arg)
 			}
-			if arg, ok := strings.CutPrefix(text, "/debug"); ok {
-				// Cut by prefix rather than by HasPrefix, so "/debugger" is a prompt
-				// like any other: a command that answers to a longer word is a command
-				// nobody can see the end of.
-				if strings.TrimSpace(arg) != "" || m.busy {
+			if arg, ok := commandArg(text, "/debug"); ok {
+				if arg != "" || m.busy {
 					return m, nil
 				}
 				m.showDebug()
@@ -2753,6 +2764,24 @@ func (m *uiModel) followVP() {
 	if m.stick {
 		m.vp.GotoBottom()
 	}
+}
+
+// commandArg cuts a command's own name off the line and answers whether the
+// line is that command at all.
+//
+// A name has to end the line or be followed by a space, and that is the whole
+// point: CutPrefix alone matches "/new" inside "/newer", so a sentence starting
+// with "/newer idea" reset the session and one starting with "/themes" answered
+// "usage: /theme ..." instead of reaching the model. Both `return m, nil`
+// guards this replaces looked like they fixed it and did not — they dropped the
+// prompt instead of passing it on, and a dropped prompt is a message the user
+// watched disappear.
+func commandArg(text, name string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, name)
+	if !ok || (rest != "" && !strings.HasPrefix(rest, " ")) {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
 }
 
 // suggestion is one row of the command picker: the text that goes into the input

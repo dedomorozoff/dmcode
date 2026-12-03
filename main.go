@@ -36,6 +36,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/perm"
 	"github.com/dedomorozoff/dmcode/internal/skills"
 	"github.com/dedomorozoff/dmcode/internal/subagents"
+	"github.com/dedomorozoff/dmcode/internal/theme"
 	"github.com/dedomorozoff/dmcode/internal/tools"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 	"github.com/dedomorozoff/dmcode/internal/ui"
@@ -273,6 +274,11 @@ func run(opts runOptions) error {
 	config.Version = version
 	// Before anything renders, so even the setup wizard speaks the saved language.
 	i18n.Init()
+	// The colour mode is read before the first frame for the same reason: the
+	// palette it selects is baked into every style at load, and a later read
+	// would paint the first screen in the wrong one. Under auto the terminal
+	// has not been asked yet — the dark palette shows until it answers.
+	theme.Init()
 	ctx := context.Background()
 
 	session, err := discover.DetectProviders()

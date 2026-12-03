@@ -847,8 +847,15 @@ family. A file name carries no colour at all — the terminal's own ink is the o
 foreground that reads on any profile. The colours of *code* stay the
 highlighter's own, because a language's palette is not the application's.
 
-Still ahead, and listed in the roadmap: a real light theme (`/theme`) and a turn
-header with a time and an edit count.
+Still ahead, and listed in the roadmap: a turn header with a time and an edit
+count.
+
+`/theme` chooses the colours: `auto` follows the terminal's own background,
+`dark` and `light` pin one. The two palettes are not the same pigments
+brightened — the dark one is mid-tone so it stays readable on a light terminal,
+and the light one is darker inks that clear 4.5:1 on white, which a mid-tone
+cannot. The choice is remembered in `~/.dmcode/settings.json`, and the change
+repaints the chat, the replies and the editor without a restart.
 
 On a 16-colour terminal the palette is measured rather than hoped at: the pairs
 whose merging would change meaning (two modes, a tool call and a passing check)

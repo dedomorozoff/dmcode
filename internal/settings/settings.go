@@ -4,7 +4,7 @@
 // What belongs here vs. .env:
 //   - .env holds provider credentials and endpoint config — per-project secrets.
 //   - settings.json holds user preferences that are independent of any project:
-//     the interface language, the proxy, and the chosen model.
+//     the interface language, the colour mode, the proxy, and the chosen model.
 //
 // The write is atomic (temp file + rename) and the directory is created on
 // demand, so a missing ~/.dmcode never prevents a save.
@@ -22,6 +22,7 @@ import (
 // without invalidating existing ones.
 type S struct {
 	Lang        string `json:"lang,omitempty"`
+	Theme       string `json:"theme,omitempty"`
 	Proxy       string `json:"proxy,omitempty"`
 	NoProxy     string `json:"no_proxy,omitempty"`
 	Model       string `json:"model,omitempty"`

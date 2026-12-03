@@ -47,6 +47,7 @@ func sgrCode(s string) string {
 // which is what tells the reader which is which. Trading the truecolor palette
 // for a distinction only a 16-colour terminal needs is the wrong direction.
 func TestTheRolesSurviveASixteenColourTerminal(t *testing.T) {
+	useDarkPalette(t)
 	pairs := []struct {
 		name string
 		a, b string

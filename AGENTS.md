@@ -166,11 +166,15 @@
     `editor` because the dependency runs from the TUI into the editor and the
     editor cannot import the TUI: its chrome used to be its own 256-colour
     indices (greys 240/253, a cyan directory, an orange icon, a blue status
-    chip), so opening the editor changed the hue family. Roles, not colours; a
-    text role clears 3:1 against black *and* white; fill roles (a badge, a
-    selection, a diff wash) are a separate group, so brightening one cannot make
-    a diff line illegible. The syntax theme stays in `internal/editor/syntax` —
-    a language's colours are the language's, not dmcode's chrome.
+    chip), so opening the editor changed the hue family. Two complete palettes
+    (`DarkPalette`, `LightPalette`) and a mode (`auto | dark | light`, persisted
+    in `settings.json`); switching repaints both halves through `OnChange`,
+    because a style is a value that captured its colours when it was built.
+    Roles, not colours; a dark text role clears 3:1 against black *and* white, a
+    light one 4.5:1 against white; fill roles (a badge, a selection, a diff wash)
+    are a separate group, so brightening one cannot make a diff line illegible.
+    The syntax theme stays in `internal/editor/syntax` — a language's colours
+    are the language's, not dmcode's chrome.
   - `internal/memsession`: the session store — the ADK `session.Service` dmcode runs on, plus the JSONL persistence under `~/.dmcode/sessions`.
   - `internal/host`: the turn without a terminal — opens the store, builds the agent and the runner, and prints `-p` output. `host.RunnerConfig` is the one place the app name, the compaction threshold and auto-create are decided, so the TUI and a headless run cannot be served by runners that disagree.
   - `internal/textround`: what one text part adds to a round that may already have been streamed — the rules that keep a closing response from being printed twice. The TUI and the headless printer share it.
@@ -294,6 +298,35 @@ and `TestTheEditorHasNoColoursOfItsOwn` scans the package's sources for a
 256-colour literal, because a table catches a value that was *edited* and only
 the scan catches one that was *added* at a call site — which is how the second
 palette grew the first time.
+
+**A palette is two palettes and a switch.** `theme.Palette` is one complete set
+of roles; `DarkPalette` keeps the mid-tones that clear 3:1 on both profiles, and
+`LightPalette` is darker inks that clear 4.5:1 on white — a mid-tone cannot, and
+that is the difference between a theme and a compromise. The mode is auto, dark
+or light: auto asks the terminal (`tea.RequestBackgroundColor` in `Init`) and
+follows the answer, and an explicit choice is never overruled by it. `/theme`
+without an argument reports the mode and the syntax instead of guessing, because
+the three modes look identical to someone who has seen only one.
+
+The hard part is that a switch has to repaint *everything*. A style is a value
+that captured its colours when it was built, so both halves rebuild their styles
+through `theme.OnChange` — the chat's, its markdown renderer's, and the editor's
+`ApplyTheme` — and `rebuildTheme` re-derives the hex roles before it builds a
+single style. A style built at init is a style that keeps the palette of the
+moment the program started, and the symptom is `/theme light` turning the frame
+light while every heading and reply stays dark. `TestASwitchRepaintsTheChat`
+and `TestThemeLightRepaintsTheScreen` are the guards; the second one renders the
+transcript, because a switch that dirties nothing leaves cached rows in the old
+colours until they scroll.
+
+**A command is not its own prefix.** `commandArg` cuts a command's name off the
+line and answers whether the line is that command at all: the name has to end the
+line or be followed by a space. `strings.CutPrefix` alone matched `/new` inside
+`/newer`, so a prompt beginning "/newer idea" reset the session, and the guards
+that looked like they fixed it (`return m, nil` on a non-space argument) dropped
+the prompt instead of passing it on — a message the user watched disappear. Every
+branch of the dispatcher uses the helper now, and
+`TestAPromptThatStartsWithACommandReachesTheModel` is the guard.
 
 **Degrading is measured, not assumed.** A style renders truecolor escapes and
 the *writer* downsamples them (`colorprofile.Writer`), so a test that calls

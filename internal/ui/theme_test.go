@@ -9,7 +9,27 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/dedomorozoff/dmcode/internal/theme"
 )
+
+// useDarkPalette pins the process to the dark palette for one test, and leaves
+// it on the dark palette afterwards.
+//
+// The palette is process-wide state now that /theme can switch it, so a test
+// that names hexAccent is reading whichever palette was last in force. Tests
+// about *a* palette have to say which one, or they become tests about the order
+// the package happened to run in.
+func useDarkPalette(t *testing.T) {
+	t.Helper()
+	if err := theme.SetMode(theme.DarkMode); err != nil {
+		t.Fatalf("pin the dark palette: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = theme.SetMode(theme.Auto)
+		theme.SetDark(true)
+	})
+}
 
 // The palette is a set of roles, and this is the test that keeps a "nicer"
 // shade from being a shade nobody can read. A text role has to clear 3:1
@@ -21,6 +41,7 @@ import (
 // TestTheReplyUsesTheTerminalsOwnColour), and 4.5:1 on both profiles at once
 // leaves a band so narrow that every accent turns brown.
 func TestPaletteStaysReadableOnBothProfiles(t *testing.T) {
+	useDarkPalette(t)
 	roles := map[string]string{
 		"accent":   hexAccent,
 		"accent 2": hexAccent2,
@@ -114,6 +135,7 @@ func TestTheLogoRampKeepsItsWidth(t *testing.T) {
 // says it is a chip on the band rather than a shade of it. READY is deliberately
 // not in the list — a quiet chip is the whole point of the resting state.
 func TestAnActiveBadgeStandsOffTheBar(t *testing.T) {
+	useDarkPalette(t)
 	band := mustHex(t, hexBarBg)
 	for _, b := range []struct {
 		name  string

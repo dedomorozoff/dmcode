@@ -22,14 +22,27 @@ import (
 // prose, so an unusual reply degrades to plain text instead of losing content.
 
 var (
-	styleH1      = lipgloss.NewStyle().Bold(true).Foreground(cAccent)
-	styleH2      = lipgloss.NewStyle().Bold(true).Foreground(cAccent2)
-	styleH3      = lipgloss.NewStyle().Bold(true)
-	styleCodeBlk = lipgloss.NewStyle().Foreground(cAgent)
-	styleBullet  = lipgloss.NewStyle().Foreground(cDim)
-	styleRule    = lipgloss.NewStyle().Foreground(cBorder)
+	styleH1      lipgloss.Style
+	styleH2      lipgloss.Style
+	styleH3      lipgloss.Style
+	styleCodeBlk lipgloss.Style
+	styleBullet  lipgloss.Style
+	styleRule    lipgloss.Style
 	styleItalic  = lipgloss.NewStyle().Italic(true)
 )
+
+// rebuildMarkdownTheme re-derives the reply's styles from the palette in force.
+// It is called by rebuildTheme rather than initialised here for the reason the
+// whole file exists: a heading built at init keeps the palette of the moment
+// the program started, and /theme would leave every reply in the old colours.
+func rebuildMarkdownTheme() {
+	styleH1 = lipgloss.NewStyle().Bold(true).Foreground(cAccent)
+	styleH2 = lipgloss.NewStyle().Bold(true).Foreground(cAccent2)
+	styleH3 = lipgloss.NewStyle().Bold(true)
+	styleCodeBlk = lipgloss.NewStyle().Foreground(cAgent)
+	styleBullet = lipgloss.NewStyle().Foreground(cDim)
+	styleRule = lipgloss.NewStyle().Foreground(cBorder)
+}
 
 // mdIndent is the gutter a code block keeps so it reads as a block rather than
 // as more prose.
