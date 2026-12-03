@@ -606,6 +606,50 @@ always wins: a file in a repository cannot take `/quit` away.
 `agent` and `model` are parsed out of the frontmatter but not acted on yet —
 there is one model per session in this version.
 
+## Your own agents
+
+A Markdown file in `.dmcode/agents/` becomes a specialist the agent can delegate
+to. The file name is the id, so `reviewer.md` is named `reviewer`:
+
+```markdown
+---
+name: Reviewer
+description: Reads a change with a critical eye
+tools: read_file, grep, git_diff
+model: gpt-4o
+---
+You review changes. Report only what you can point at with a path:line,
+and say nothing about style.
+```
+
+`.opencode/agents/` and `.claude/agents/` are read too, project over global, the
+same way commands and skills work. `/agents` lists what you have.
+
+The agent names it in `sub_agent`'s `agent` argument:
+
+```
+sub_agent(task: "review internal/ui/jump.go", agent: "reviewer")
+```
+
+Without `agent` the tool behaves exactly as it did before definitions existed:
+one read-only research sub-agent.
+
+Two fields are worth explaining:
+
+- **`tools` narrows, it never widens.** The delegation only ever has read
+  tools, and an agent that names `read_file, grep` gets those two and nothing
+  else. A tool the session does not have is reported at startup and in the
+  delegation's result rather than dropped in silence.
+- **`model` picks an endpoint from the session's pool**, written as
+  `Label/Model`, the model name, or the provider label. It is also the cost
+  lever: a cheap model for surveying, a strong one for review. A name the pool
+  does not have is reported and the delegation runs on the session's model.
+
+`mode: primary` is read and listed, but this version cannot run a primary agent
+— it is written to be the conversation, with a write reach `sub_agent` does not
+have, so delegating to one is refused with an explanation instead of quietly
+downgrading it.
+
 ## Sending a picture
 
 Attach an image and you see it before you send it — a small coloured preview

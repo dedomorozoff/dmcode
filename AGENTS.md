@@ -29,6 +29,11 @@
 >   `allowed-tools` gate and the `/` list are covered by tests, and the turn a
 >   command starts is asserted up to `beginTurn`, but no live session has run a
 >   command file end to end;
+> - **agent definitions** in a live session: discovery, narrowing, the refusal
+>   of a primary agent and a `model:` that really lands on a second endpoint are
+>   covered — the last against two fake endpoints — but no live model has ever
+>   named one in its `agent` argument, so whether it picks the specialist the
+>   description offers is a claim about the model;
 > - **hooks** in a live session: the block, the exit code and the deadline are
 >   driven end to end against a fake endpoint and a real shell, but no live model
 >   has been refused by a hook and asked to carry on;
@@ -132,6 +137,11 @@
     `.claude/commands`, global or per project. A command is a prompt with holes,
     not a program: three substitutions, one of which executes and only when the
     author listed `run_command`.
+  - `internal/subagents`: the workspace's own agent definitions — `.dmcode/agents`,
+    `.opencode/agents`, `.claude/agents`, global or per project. A definition
+    names tools that the delegation is *narrowed* to, a model that moves it to
+    another endpoint, and a mode. `sub_agent` takes an optional `agent`; with
+    none it is the read-only research agent it always was.
   - `internal/hooks`: the user's own commands around a tool call —
     `.dmcode/hooks.json` and `~/.dmcode/hooks.json`, both applied. It is a second
     decorator around the same tools, outside the permission one: permissions →
@@ -698,6 +708,36 @@ it and dispatches it. The rules worth keeping:
 `agent` and `model` in the frontmatter are parsed and not applied — one model
 per session in this version — so a command file that names one is not silently
 obeyed and not silently ignored either: the README says so.
+
+### Agent definitions
+
+`internal/subagents` reads the files; `internal/agent` resolves one per call.
+Four decisions:
+
+- **`tools` narrows, it never widens.** The delegated set is the session's
+  read-only set intersected with the names, and `sub_agent`/`ask_user` are
+  dropped however they are named — recursion and a question whose context the
+  user cannot see are the two things a definition must not be able to hand
+  itself. `TestADefinitionNarrowsTheToolSet` builds a set with `write_file`
+  inside it, so a restriction that did nothing would fail.
+- **A name the set does not have is reported, not dropped.** Once at startup
+  (where it can still be fixed) and once in the delegation's result (where it
+  matters): an agent that believes it has `grep` and does not comes back with a
+  thin report for a reason nobody can see.
+- **`model` resolves against the pool, and a miss is a note.** Three
+  spellings — `Label/Model`, the model name, the label — because all three are
+  natural in a file. A name the pool lacks runs on the session's endpoint and
+  says so in `note`; silently obeying would make the cost lever a decoration,
+  and refusing would lose the delegation over a typo.
+- **`mode: primary` is parsed and refused.** A primary agent is written to be
+  the conversation, with a write reach this tool does not have; running it
+  read-only would answer in a voice that assumes powers it does not have. An
+  unknown `mode` is a load-time note rather than the default, because the
+  default is precisely what makes an agent callable.
+
+The ids reach the model only through the tool's description (`Catalog.Describe`),
+which is why a definition with no description falls back to the first sentence
+of its body: an agent the model cannot see is one it will never name.
 
 ### Hooks
 
