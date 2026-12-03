@@ -840,9 +840,16 @@ marks in front of a tool call and its output are `●` and `│`, chosen because
 more expressive `⏺` and `⎟` are missing from both Cascadia Mono and Consolas and
 would be boxes on a machine without a symbol fallback.
 
+The editor draws from the same palette (`internal/theme`): the frame, the line
+numbers, the status band, the file tree, the git marks and the diff washes are
+the chat's colours, so switching between the two no longer changes the hue
+family. A file name carries no colour at all — the terminal's own ink is the one
+foreground that reads on any profile. The colours of *code* stay the
+highlighter's own, because a language's palette is not the application's.
+
 Still ahead, and listed in the roadmap: a real light theme (`/theme`), a turn
-header with a time and an edit count, and bringing the editor onto the same
-palette.
+header with a time and an edit count, and a check that the roles survive a
+16-colour terminal and `NO_COLOR`.
 
 ## Keys
 

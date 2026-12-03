@@ -4,24 +4,21 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/dedomorozoff/dmcode/internal/theme"
 )
 
-// The look: one palette, one set of chrome styles, one file.
-//
-// The colours used to be a scattering of ANSI indices — 12 for a prompt, 15 for
-// a reply, 6 for a tool, 8 for a hint, 240 for every border — picked one at a
-// time where they were needed. On screen that reads as no colour scheme at all:
-// a grey frame, a white reply and a cyan heading, with nothing saying which of
-// them is the one to look at. The white reply had a second problem: 15 is the
-// terminal's *brightest* foreground, not its default one, so on a light profile
-// the agent's answer was very nearly invisible.
+// The pigments themselves live in internal/theme, because the editor needs
+// them too and cannot import this package. What is here is the chat's half of
+// the look: which role a given row of the transcript wears.
 //
 // Three rules hold the palette together, and each is one a reader can check:
 //
 //   - **Roles, not colours.** A reply is cAgent, a tool call is cTool, a failure
-//     is cErr; this file is the only place that decides which pigment a role
-//     gets. The old scatter let the same role have two shades in two files, and
-//     a "new" colour was really a fourth answer to a question already answered.
+//     is cErr; internal/theme is the only place that decides which pigment a
+//     role gets. The old scatter let the same role have two shades in two files,
+//     and a "new" colour was really a fourth answer to a question already
+//     answered.
 //   - **Every text role is readable on both profiles.** The hex values are
 //     mid-tone on purpose: each one keeps at least 3:1 against black *and*
 //     against white, which is the bar a coloured label has to clear. That is a
@@ -40,64 +37,64 @@ import (
 // get without reading a word. The brand is a ramp rather than one colour: six
 // rows of the same violet would be a block, and a ramp reads as a name.
 const (
-	hexAccent     = "#8E7BFF" // headings, section labels, the brand's start
-	hexAccent2    = "#D96BC4" // the brand's end, the version, a second heading level
-	hexBrandEnd   = "#E0508F" // the last stop of the logo ramp
-	hexTool       = "#169B83" // a tool call, and a citation in a reply
-	hexUser       = "#2E8BFF" // the prompt the user typed
-	hexErr        = "#E0506E" // a refusal, a failed command, a removed line
-	hexSuccess    = "#1F9E5A" // READY, an added line
-	hexWarning    = "#B8860B" // WORKING, and emphasis inside a reply
-	hexDim        = "#7C7590" // hints, tool output, the id in the header
-	hexBorder     = "#6B6390" // the chat panel's frame and every dialog's
-	hexBorderSoft = "#565073" // the sidebar and the top bar: one step quieter
-	hexBorderHi   = "#7E6BE0" // the input box: the one frame that is a target
-	hexBarBg      = "#2A2342" // the status bar's band
-	hexBarFg      = "#CFC7E6" // text on that band
-	hexBadgeQuiet = "#37305A" // READY: a chip, not a shout
+	hexAccent     = theme.Accent
+	hexAccent2    = theme.Accent2
+	hexBrandEnd   = theme.BrandEnd
+	hexTool       = theme.Tool
+	hexUser       = theme.User
+	hexErr        = theme.Err
+	hexSuccess    = theme.Success
+	hexWarning    = theme.Warning
+	hexDim        = theme.Dim
+	hexBorder     = theme.Border
+	hexBorderSoft = theme.BorderSoft
+	hexBorderHi   = theme.BorderHi
+	hexBarBg      = theme.BarBg
+	hexBarFg      = theme.BarFg
+	hexBadgeQuiet = theme.BadgeQuiet
 	// A badge is a filled chip, not text: its background has to be seen from
 	// across a desk, and the role its hue comes from (success, warning, error)
 	// is a *text* colour chosen to sit on white as well — a dark forest green
 	// that reads as a careful diff line reads as a smudge behind a two-letter
 	// chip on a dark band. These are the badge fills, and they are their own
 	// roles so brightening one cannot make a diff illegible.
-	hexBadgeAct  = "#28C76F" // ACT: the working mode
-	hexBadgePlan = "#22C8B4" // PLAN: read-only
-	hexBadgeWork = "#FFB020" // WORKING, LOADING
-	hexBadgeStop = "#FF5C7A" // STOPPED, and YOLO
+	hexBadgeAct  = theme.BadgeAct
+	hexBadgePlan = theme.BadgePlan
+	hexBadgeWork = theme.BadgeWork
+	hexBadgeStop = theme.BadgeStop
 )
 
 var (
-	cUser    = lipgloss.Color(hexUser)
-	cAgent   = lipgloss.NoColor{}
-	cTool    = lipgloss.Color(hexTool)
-	cDim     = lipgloss.Color(hexDim)
-	cErr     = lipgloss.Color(hexErr)
-	cAccent  = lipgloss.Color(hexAccent)
-	cAccent2 = lipgloss.Color(hexAccent2)
-	cBorder  = lipgloss.Color(hexBorder)
+	cUser    = theme.CUser
+	cAgent   = theme.CInk
+	cTool    = theme.CTool
+	cDim     = theme.CDim
+	cErr     = theme.CErr
+	cAccent  = theme.CAccent
+	cAccent2 = theme.CAccent2
+	cBorder  = theme.CBorder
 	// One step quieter than the chat panel, and one step louder than it: the
 	// sidebar is furniture, the input box is a target.
-	cBorderSoft = lipgloss.Color(hexBorderSoft)
-	cBorderHi   = lipgloss.Color(hexBorderHi)
-	cSuccess    = lipgloss.Color(hexSuccess)
-	cWarning    = lipgloss.Color(hexWarning)
-	cBgBar      = lipgloss.Color(hexBarBg)
-	cFgBar      = lipgloss.Color(hexBarFg)
+	cBorderSoft = theme.CBorderSoft
+	cBorderHi   = theme.CBorderHi
+	cSuccess    = theme.CSuccess
+	cWarning    = theme.CWarning
+	cBgBar      = theme.CBarBg
+	cFgBar      = theme.CBarFg
 
 	// cEmph carries the emphasis in colour as well as weight. Weight alone is not
 	// enough: many terminals ship a font with no separate bold face and do not
 	// synthesise one, so a bold span in the same colour as its surroundings comes
 	// out looking exactly like the rest of the line. A second, louder channel
 	// makes the emphasis visible on those terminals too.
-	cEmph = lipgloss.Color(hexWarning)
+	cEmph = theme.CWarning
 
 	// The diff block's row backgrounds. A dim green or red wash under the syntax
 	// colours reads as "this changed" without drowning the code out; the two are
 	// dark enough that a light theme still needs its own pair, which is part of
 	// what the theme plan item is for.
-	cDiffAddBg = lipgloss.Color("#123322")
-	cDiffDelBg = lipgloss.Color("#3A1622")
+	cDiffAddBg = theme.CDiffAddBg
+	cDiffDelBg = theme.CDiffDelBg
 
 	// Rounded rather than square: the frame is a page around the transcript, and
 	// the corners are the one place a terminal box can look drawn rather than

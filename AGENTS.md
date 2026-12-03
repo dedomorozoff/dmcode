@@ -134,8 +134,8 @@
   - `internal/mcp`: external MCP servers — config from `~/.dmcode/mcp.json` and the workspace `.mcp.json` (the common `mcpServers` format, a stdio `command` or a `url`), one lazy `mcptoolset` per server, wired through `llmagent.Config.Toolsets` so a dead server costs nothing until a turn needs it. `States` is the one eager pass: what each server offered, or why it could not be asked.
   - `internal/ui`: the Bubble Tea TUI — `ui.go` (event loop, status bar, turn
     plumbing), `frame.go` (frame geometry, assembly, selection paint),
-    `theme.go` (the palette, the border and every chrome style — roles, not
-    colours), `render.go` (row rendering, `rowStyle`, `renderHistory`, cell wrapping),
+    `theme.go` (the chat's chrome styles, and names for the palette that
+    `internal/theme` owns), `render.go` (row rendering, `rowStyle`, `renderHistory`, cell wrapping),
     `markdown.go` (reply rendering), `mode.go` (plan/act, and the pending
     agent-requested switch), `history.go` (prompt history, `/cd`), `rewind.go`
     (ctrl+z, session switching), `jump.go` (clicking a change opens the file at that line),
@@ -162,6 +162,15 @@
     `.dmcode/hooks.json` and `~/.dmcode/hooks.json`, both applied. It is a second
     decorator around the same tools, outside the permission one: permissions →
     PreToolUse → the tool → PostToolUse.
+  - `internal/theme`: the pigments both halves draw with. It sits below `ui` and
+    `editor` because the dependency runs from the TUI into the editor and the
+    editor cannot import the TUI: its chrome used to be its own 256-colour
+    indices (greys 240/253, a cyan directory, an orange icon, a blue status
+    chip), so opening the editor changed the hue family. Roles, not colours; a
+    text role clears 3:1 against black *and* white; fill roles (a badge, a
+    selection, a diff wash) are a separate group, so brightening one cannot make
+    a diff line illegible. The syntax theme stays in `internal/editor/syntax` —
+    a language's colours are the language's, not dmcode's chrome.
   - `internal/memsession`: the session store — the ADK `session.Service` dmcode runs on, plus the JSONL persistence under `~/.dmcode/sessions`.
   - `internal/host`: the turn without a terminal — opens the store, builds the agent and the runner, and prints `-p` output. `host.RunnerConfig` is the one place the app name, the compaction threshold and auto-create are decided, so the TUI and a headless run cannot be served by runners that disagree.
   - `internal/textround`: what one text part adds to a round that may already have been streamed — the rules that keep a closing response from being printed twice. The TUI and the headless printer share it.
@@ -211,8 +220,9 @@ is the one that would catch a regression there.
 ### The look
 
 `internal/ui/theme.go` owns the palette and the chrome styles, and the call
-sites name a role (`cAgent`, `cTool`, `cErr`) rather than a colour. Three
-decisions are worth keeping:
+sites name a role (`cAgent`, `cTool`, `cErr`) rather than a colour. The pigments
+themselves are `internal/theme`, because the editor draws with them too and
+cannot import the TUI. Four decisions are worth keeping:
 
 - **The reply is the terminal's own foreground** (`cAgent` is
   `lipgloss.NoColor`). A painted body is a body unreadable on the profile it was
@@ -272,6 +282,18 @@ fonts answer with `.notdef`, so a machine whose terminal does not fall back to a
 symbol font opens every tool line with a tofu box. `●` and `│` are in both at one
 cell. This is not visible in code review and only appears in a picture of the
 frame; it is why the visual pass is done on a rendered PNG as well.
+
+**The editor has no palette of its own.** Its chrome (frame, gutter, status
+band, tree, git marks, diff washes, search hits, selection) draws from
+`internal/theme` like the chat does; the syntax theme stays in
+`internal/editor/syntax`, because a language's colours are the language's. The
+tree's file names carry no colour at all — body text is the terminal's own ink,
+which is the only foreground readable on a profile nobody chose. Two tests hold
+it: `TestTheEditorChromeIsTheSharedPalette` compares the styles a reader sees,
+and `TestTheEditorHasNoColoursOfItsOwn` scans the package's sources for a
+256-colour literal, because a table catches a value that was *edited* and only
+the scan catches one that was *added* at a call site — which is how the second
+palette grew the first time.
 
 ### From a change in the transcript to the file
 

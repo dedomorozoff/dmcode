@@ -11,13 +11,18 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/dedomorozoff/dmcode/internal/editor/buffer"
+	"github.com/dedomorozoff/dmcode/internal/theme"
 )
 
+// The tree is drawn from the same palette as the chat (internal/theme): the
+// connector is furniture, a directory is a heading for the files beneath it, and
+// a file name is body text — which is why it carries no colour at all. Painted
+// near-white, as it used to be, it was invisible on a light profile.
 var (
-	treeConnStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	treeIconStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("208"))
-	treeDirStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("75")).Bold(true)
-	treeFileStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("253"))
+	treeConnStyle = lipgloss.NewStyle().Foreground(theme.CBorderSoft)
+	treeIconStyle = lipgloss.NewStyle().Foreground(theme.CWarning)
+	treeDirStyle  = lipgloss.NewStyle().Foreground(theme.CAccent).Bold(true)
+	treeFileStyle = lipgloss.NewStyle().Foreground(theme.CInk)
 )
 
 const (
