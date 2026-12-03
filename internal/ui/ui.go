@@ -1323,7 +1323,7 @@ func (m *uiModel) builtinCommands() []command {
 			m.statusText = i18n.T("usage: /resume <id> — /sessions lists the ids")
 			return nil
 		}},
-		{name: "rewind", desc: i18n.T("undo the last message (ctrl+z)"), run: func(m *uiModel) tea.Cmd {
+		{name: "rewind", desc: i18n.T("undo the last message (ctrl+z) · /rewind files — files only"), run: func(m *uiModel) tea.Cmd {
 			m.rewind()
 			return nil
 		}},
@@ -2237,11 +2237,20 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.showPlan()
 				return m, nil
 			}
-			if _, ok := strings.CutPrefix(text, "/rewind"); ok {
+			if arg, ok := strings.CutPrefix(text, "/rewind"); ok {
 				if m.busy {
 					return m, nil
 				}
-				m.rewind()
+				switch strings.ToLower(strings.TrimSpace(arg)) {
+				case "", "both":
+					m.rewind()
+				case "chat", "conversation":
+					m.rewindAs(rewindChat)
+				case "files":
+					m.rewindAs(rewindFiles)
+				default:
+					m.statusText = i18n.T("usage: /rewind, /rewind files, /rewind chat")
+				}
 				return m, nil
 			}
 			if arg, ok := strings.CutPrefix(text, "/resume"); ok {
@@ -5393,6 +5402,11 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 		// is the one thing that makes a resume look broken.
 		m.resumedSession()
 	}
+
+	// The file journal follows the session: opening a resumed conversation is
+	// what makes the files its last turn wrote rewindable in this process, and a
+	// fresh id starts an empty stack of its own.
+	m.bindJournal()
 
 	_, err = prog.Run()
 	// The transcript was on the alternate screen and is gone now, so this is the

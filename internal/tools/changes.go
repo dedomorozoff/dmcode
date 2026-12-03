@@ -177,9 +177,11 @@ func ResetChanges() {
 	changes.mu.Lock()
 	changes.files = map[string]*fileChange{}
 	changes.mu.Unlock()
-	undoJournal.mu.Lock()
-	undoJournal.groups = nil
-	undoJournal.mu.Unlock()
+	// The journal is detached, not erased: a session's checkpoints belong to
+	// that conversation, and /new starting its own must not delete the history
+	// /sessions can still switch back to. Detaching is what stops a write in
+	// between from landing in the old file under a colliding group number.
+	CloseJournal()
 }
 
 // recordChange adds one file's edit to the tally. before is the content as it

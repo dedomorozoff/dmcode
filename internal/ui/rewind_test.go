@@ -23,6 +23,11 @@ func newSessionModel(t *testing.T) *uiModel {
 	t.Helper()
 	t.Setenv("DMCODE_SESSIONS_DIR", t.TempDir())
 	withTempHistory(t)
+	// The journal is a package global like the change tally, so a rewind here
+	// would otherwise take back a group another test left behind. One test, one
+	// journal.
+	dmtools.ResetChanges()
+	t.Cleanup(dmtools.ResetChanges)
 	m := InitialModel(nil, nil, config.Provider{}, nil, nil, nil)
 	m.ctx = context.Background()
 	m.sessions = memsession.NewPersistent(config.SessionsDir())

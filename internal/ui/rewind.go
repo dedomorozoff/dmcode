@@ -13,6 +13,25 @@ import (
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 )
 
+// bindJournal points the file journal at this session's checkpoint directory,
+// loading what a previous process left there.
+//
+// It is called wherever the session id changes — start, /new, /sessions — and
+// it is what makes a rewind after a restart possible at all: the in-memory
+// journal starts as whatever the file holds.
+func (m *uiModel) bindJournal() {
+	dir := dmtools.JournalDirFor(m.sessionID)
+	if dir == "" {
+		dmtools.CloseJournal()
+		return
+	}
+	if err := dmtools.OpenJournal(dir); err != nil {
+		// A checkpoint directory that cannot be read does not stop the session:
+		// the turn still has to work, and the rewind says what it could not do.
+		m.statusText = i18n.T("checkpoints are not being saved: ") + err.Error()
+	}
+}
+
 // sessionApp and sessionUser are the ADK session identity. They are constants
 // because dmcode is a single-user local tool: the triple exists to key the
 // store, not to model tenancy.
@@ -25,6 +44,21 @@ const (
 // the user in the conversation, few enough that the screen is not buried.
 const sessionSummaryTurns = 5
 
+// rewindMode is what a rewind takes back.
+//
+// `ctrl+z` is the fast "both", and stays that. The three modes exist because
+// the two halves can be wanted separately: a turn that only talked needs no
+// file undo, and a turn whose files were right but whose answer was not is a
+// conversation-only rewind — taking the files back too would throw away work
+// the user meant to keep.
+type rewindMode int
+
+const (
+	rewindBoth rewindMode = iota
+	rewindChat
+	rewindFiles
+)
+
 // rewind undoes the last turn: the prompt comes back to the input, the
 // transcript loses the exchange, and the model's memory is cut at the same
 // place.
@@ -34,7 +68,10 @@ const sessionSummaryTurns = 5
 // only the session would leave the user reading a reply that, from the model's
 // side, was never produced. The mark recorded when the prompt was sent is what
 // keeps them aligned.
-func (m *uiModel) rewind() {
+func (m *uiModel) rewind() { m.rewindAs(rewindBoth) }
+
+// rewindAs runs one of the three rewinds.
+func (m *uiModel) rewindAs(mode rewindMode) {
 	if m.busy {
 		// A turn in flight is appending to both histories right now. Cutting
 		// underneath it would leave the runner and the screen disagreeing about
@@ -42,13 +79,33 @@ func (m *uiModel) rewind() {
 		m.statusText = i18n.T("wait for the turn to finish before rewinding")
 		return
 	}
+	if mode != rewindFiles {
+		if !m.rewindConversation() {
+			return
+		}
+	}
+	if mode != rewindChat {
+		m.rewindFiles(mode == rewindFiles)
+	}
+	m.historyDirty = true
+	// A picture that came back with the prompt reappears in the pending strip,
+	// and the strip needs rows the transcript no longer has. Resized before the
+	// viewport is re-synced, or the frame ends up taller than the terminal.
+	m.layout()
+	m.followVP()
+}
+
+// rewindConversation cuts the store and the transcript, returning the prompt to
+// the input. It answers false when there was nothing to cut, having already
+// said why.
+func (m *uiModel) rewindConversation() bool {
 	if m.sessions == nil {
 		m.statusText = i18n.T("rewind needs a session store, which this session has none of")
-		return
+		return false
 	}
 	if len(m.promptMarks) == 0 {
 		m.statusText = i18n.T("nothing to rewind to")
-		return
+		return false
 	}
 
 	mark := m.promptMarks[len(m.promptMarks)-1]
@@ -62,7 +119,7 @@ func (m *uiModel) rewind() {
 		m.history = append(m.history, line{kindErr, m.statusText})
 		m.historyDirty = true
 		m.followVP()
-		return
+		return false
 	}
 	if !ok {
 		// The mark and the store disagree: a prompt was sent that never reached
@@ -72,7 +129,7 @@ func (m *uiModel) rewind() {
 		m.history = append(m.history, line{kindErr, m.statusText})
 		m.historyDirty = true
 		m.followVP()
-		return
+		return false
 	}
 	// The store is the authority on what the last prompt was: it read the text
 	// from the event, which is what the model actually received.
@@ -125,10 +182,24 @@ func (m *uiModel) rewind() {
 	m.input.SetValue(prompt)
 	m.input.CursorEnd()
 	m.history = append(m.history, line{kindSys, "↩ " + i18n.T("rolled back to the previous message")})
-	// The transcript cut is only half of a rewind: the turn also changed files
-	// on disk, and the tools journaled every one of them. Undo the last turn's
-	// group and say what came back — and, just as loudly, what a shell command
-	// changed that nobody can take back.
+	m.statusText = i18n.T("the message is back in the input — edit it and send again")
+	return true
+}
+
+// rewindFiles takes the last turn's changes back on disk and says what came
+// back — and, just as loudly, what a shell command changed that nobody can take
+// back.
+//
+// verbose adds the "there was nothing to undo" line, which is worth saying when
+// the user asked for files only, and not worth it when a rewind also took the
+// conversation back: a turn that wrote nothing is not a problem there.
+func (m *uiModel) rewindFiles(verbose bool) {
+	if !dmtools.HasJournal() {
+		if verbose {
+			m.statusText = i18n.T("no file changes were recorded for the last turn")
+		}
+		return
+	}
 	rep := dmtools.UndoTurn()
 	if len(rep.Restored) > 0 {
 		m.history = append(m.history, line{kindSys, "↩ " + i18n.T("files restored on disk: ") + shortList(rep.Restored, 4)})
@@ -139,13 +210,11 @@ func (m *uiModel) rewind() {
 	if len(rep.Unrestorable) > 0 {
 		m.history = append(m.history, line{kindErr, i18n.T("changed by a shell command and not restored: ") + shortList(rep.Unrestorable, 4)})
 	}
-	m.historyDirty = true
-	m.statusText = i18n.T("the message is back in the input — edit it and send again")
-	// A picture that came back with the prompt reappears in the pending strip, and
-	// the strip needs rows the transcript no longer has. Resized before the
-	// viewport is re-synced, or the frame ends up taller than the terminal.
-	m.layout()
-	m.followVP()
+	// A journal that could not be written is reported here rather than at the
+	// moment it failed: the turn went on, and this is the moment it matters.
+	if err := dmtools.JournalProblem(); err != nil {
+		m.history = append(m.history, line{kindErr, i18n.T("the file journal could not be written, so older turns may not be restorable: ") + err.Error()})
+	}
 }
 
 // shortList renders a file list for a transcript line: relative to the
@@ -252,6 +321,9 @@ func (m *uiModel) newSession(title string) {
 			m.sessions.Rename(sessionApp, sessionUser, m.sessionID, name)
 		}
 	}
+	// The new conversation gets its own checkpoints; the old ones stay on disk
+	// for the old session, which /sessions can still switch back to.
+	m.bindJournal()
 	label := i18n.T("session reset")
 	if prev != "" && prev != m.sessionID {
 		label = i18n.T("new session") + " — " + prev + " " + i18n.T("is kept, see /sessions")
@@ -298,6 +370,9 @@ func (m *uiModel) switchSession(id string) {
 	m.toolCallCount = 0
 	m.compacted = false
 	m.lastTool = ""
+	// Another conversation has its own file history; a rewind here must not
+	// reach into the files the previous session's turns touched.
+	m.bindJournal()
 	// The workspace's tabs belong to the conversation that opened them; a
 	// resumed one starts from its own files, not the previous session's.
 	if m.ed != nil {

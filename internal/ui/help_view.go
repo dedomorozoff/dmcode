@@ -133,7 +133,7 @@ func (m *uiModel) helpRows(inner int) []string {
 	entry("/new [name]", "start a new session")
 	entry("/sessions", "switch between saved sessions")
 	entry("/resume <id>", "open a saved session")
-	entry("/rewind", "undo the last message")
+	entry("/rewind", "undo the last message (/rewind files, /rewind chat)")
 	entry("/clear", "clear the screen")
 	entry("/history", "recent prompts")
 	entry("/mode", "switch plan/act mode")

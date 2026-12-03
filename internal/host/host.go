@@ -22,6 +22,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/llm"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
+	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 )
 
 // Config is everything a session needs to exist.
@@ -94,6 +95,14 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not build the runner: %w", err)
 	}
+	// The file journal follows the session here as well, so a headless turn
+	// that wrote files is rewindable when the same conversation is resumed in
+	// the interface. A journal directory that cannot be opened leaves the run
+	// working with a memory-only journal: an unwritable checkpoint is not a
+	// reason to refuse a turn.
+	if dir := dmtools.JournalDirFor(id); dir != "" {
+		_ = dmtools.OpenJournal(dir)
+	}
 	return &Session{Runner: r, Store: store, UserID: UserID, SessionID: id}, nil
 }
 
@@ -103,6 +112,10 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 // events in the same order, or the two would be different products that happen
 // to share an agent.
 func (s *Session) Run(ctx context.Context, content *genai.Content) iter.Seq2[*adksession.Event, error] {
+	// A group per turn, the same mark the interface lays when a prompt is sent.
+	// Without it every write of a multi-turn headless run would land in one
+	// group, and a rewind would take all of them back at once.
+	dmtools.BeginTurn()
 	return s.Runner.Run(ctx, s.UserID, s.SessionID, content, adkagent.RunConfig{
 		StreamingMode: adkagent.StreamingModeSSE,
 	})

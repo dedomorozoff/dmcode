@@ -64,21 +64,43 @@ type undoEntry struct {
 	// is why this is a separate fact.
 	existed bool
 	dest    string // undoMove only: where the file was moved to
+	// blob names the saved content when this entry came back from disk. The
+	// content itself is in blobs/<name>; it is read when the group is popped,
+	// not when the journal is loaded, so opening a session with a year of turns
+	// does not read a year of files.
+	blob string
+	// lost is set when the content could not be saved at the time of the write.
+	// Such an entry can be recognized but not restored, and saying so is the
+	// whole point: a rewind that silently skipped it would leave a file the
+	// transcript says was undone.
+	lost bool
 }
 
 // undoGroup is everything one turn did, popped whole by a rewind.
 type undoGroup struct {
+	// num is the turn's number in the on-disk journal. It is what makes the
+	// file a stack: an undo rewrites the file without this group.
+	num     int
 	entries []undoEntry
 }
 
-// undoJournal is the package-level stack of turn groups. It is a global for the
-// same reason changes.go's tally is: the tools are wired straight into the
-// agent's function calls, and the only way a write deep inside a turn reaches
-// the UI that will undo it is through one shared seam.
-var undoJournal = struct {
-	mu     sync.Mutex
-	groups []undoGroup
-}{}
+// undoState is the package-level journal. It is a global for the same reason
+// changes.go's tally is: the tools are wired straight into the agent's function
+// calls, and the only way a write deep inside a turn reaches the UI that will
+// undo it is through one shared seam.
+//
+// The mutex guards the disk too. A journal write happens inside a tool call, and
+// a rewind happens on the event loop; letting them interleave would let an undo
+// rewrite the file while a write is appending to it.
+type undoState struct {
+	mu        sync.Mutex
+	dir       string // "" means memory-only
+	groups    []undoGroup
+	nextGroup int
+	err       error
+}
+
+var undoJournal = undoState{nextGroup: 1}
 
 // BeginTurn opens a new journal group. The UI calls it at the moment a prompt
 // is sent, so everything the resulting turn writes lands in one group and the
@@ -86,7 +108,8 @@ var undoJournal = struct {
 func BeginTurn() {
 	undoJournal.mu.Lock()
 	defer undoJournal.mu.Unlock()
-	undoJournal.groups = append(undoJournal.groups, undoGroup{})
+	undoJournal.groups = append(undoJournal.groups, undoGroup{num: undoJournal.nextGroup})
+	undoJournal.nextGroup++
 }
 
 // RecordShellChange notes in the undo journal that a shell command changed
@@ -102,6 +125,18 @@ func RecordShellChange(path string) {
 	pushUndo(undoEntry{kind: undoShell, path: path})
 }
 
+// RecordWrite notes in the undo journal that path held before, and has since
+// been written by a route the tools did not see: the editor's own save, another
+// package, a test.
+//
+// It is the write counterpart of RecordShellChange, exported for the same
+// reason — a caller that changed a file without going through write_file still
+// has the content it replaced, and a journal that cannot be told about it is a
+// rewind that skips the biggest change of the turn.
+func RecordWrite(path, before string, existed bool) {
+	pushUndo(undoEntry{kind: undoWrite, path: path, before: before, existed: existed})
+}
+
 // pushUndo records one reversible operation in the current group.
 //
 // A caller that never called BeginTurn — a unit test, or a write outside a
@@ -111,10 +146,20 @@ func pushUndo(e undoEntry) {
 	undoJournal.mu.Lock()
 	defer undoJournal.mu.Unlock()
 	if len(undoJournal.groups) == 0 {
-		undoJournal.groups = append(undoJournal.groups, undoGroup{})
+		undoJournal.groups = append(undoJournal.groups, undoGroup{num: undoJournal.nextGroup})
+		undoJournal.nextGroup++
 	}
 	g := &undoJournal.groups[len(undoJournal.groups)-1]
 	g.entries = append(g.entries, e)
+	// The line is written now, not at the end of the turn: the process may be
+	// killed mid-turn, and a journal written at the end would be missing
+	// exactly the turn a rewind is most needed for.
+	undoJournal.appendEntry(g.num, e)
+	// A long session is bounded here rather than at open: a journal that only
+	// grows is one that eventually costs a second to load.
+	if len(undoJournal.groups) > checkpointMaxGroups {
+		undoJournal.trimTo(checkpointMaxGroups)
+	}
 }
 
 // UndoReport is what a rewind did to the workspace, for the transcript to say.
@@ -152,6 +197,29 @@ func UndoTurn() UndoReport {
 	}
 	g := undoJournal.groups[len(undoJournal.groups)-1]
 	undoJournal.groups = undoJournal.groups[:len(undoJournal.groups)-1]
+	// The content of a group loaded from disk lives in blobs, and it is read
+	// here, while the journal is still locked, so the undo below works on plain
+	// strings. A blob that cannot be read makes its entry unrestorable rather
+	// than silently empty: an empty file is a state a rewind must be able to
+	// reach on purpose, and it cannot be reached by accident.
+	for i := range g.entries {
+		e := &g.entries[i]
+		if e.blob == "" {
+			continue
+		}
+		content, err := readBlob(undoJournal.dir, e.blob)
+		if err != nil {
+			e.lost = true
+			continue
+		}
+		e.before = content
+	}
+	// The pop is written before anything is restored: a crash between the two
+	// leaves the file without its last group and the workspace half-undone, and
+	// the second rewind then takes the group before it — which is a smaller lie
+	// than a journal that offers to undo a turn twice.
+	undoJournal.rewrite()
+	undoJournal.collectBlobs()
 	undoJournal.mu.Unlock()
 
 	// First pass: the shell entries name the paths whose pre-turn state is
@@ -175,6 +243,10 @@ func UndoTurn() UndoReport {
 
 	for i := len(g.entries) - 1; i >= 0; i-- {
 		e := g.entries[i]
+		if e.lost {
+			rep.Errors = append(rep.Errors, e.path+": the content was not saved when this turn ran, so it cannot be put back")
+			continue
+		}
 		switch e.kind {
 		case undoWrite:
 			if unrestorable[e.path] {

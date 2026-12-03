@@ -11,7 +11,6 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/dedomorozoff/dmcode/internal/textround"
-	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 )
 
 // Format is what a headless run writes.
@@ -95,11 +94,9 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// A new journal group for this turn's file changes. The journal is
-	// memory-only, so a headless run's rewind dies with the process — but the
-	// tally the tools keep is what a later write in the same run compares
-	// against, and leaving it unmarked would fold two runs into one group.
-	dmtools.BeginTurn()
+	// The turn's journal group is opened by Session.Run, which is the one place
+	// a turn starts: a mark laid here as well would put two groups on one turn,
+	// and the first rewind would take back an empty one.
 
 	var answer strings.Builder
 	var round textround.Round
