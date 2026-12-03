@@ -22,6 +22,7 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
 
+	"github.com/dedomorozoff/dmcode/internal/lspmgr"
 	"github.com/dedomorozoff/dmcode/internal/pathnorm"
 	"github.com/dedomorozoff/dmcode/internal/todo"
 )
@@ -90,6 +91,11 @@ func SetRoot(dir string) error {
 	rootMu.Lock()
 	root = abs
 	rootMu.Unlock()
+	// A language server is rooted at the workspace it indexes, so moving the
+	// workspace closes the ones that belong to the old tree: a diagnostic
+	// about a file the agent no longer works in is a true answer to a
+	// question nobody asked.
+	lspmgr.SetRoot(abs)
 	return nil
 }
 
@@ -423,9 +429,18 @@ type writeFileArgs struct {
 type writeFileResult struct {
 	BytesWritten int    `json:"bytes_written"`
 	Diff         string `json:"diff,omitempty"`
+	Diagnostics  string `json:"diagnostics,omitempty"`
 }
 
 func writeFile(ctx agent.Context, in writeFileArgs) (writeFileResult, error) {
+	return writeFileCtx(ctx, in)
+}
+
+// writeFileCtx is the body, taking the plain context.Context the tests can
+// build. The tool wrapper needs an agent.Context for its signature; nothing in
+// the body does, and a test that had to fake sixteen methods to check whether a
+// write carries diagnostics would stop being a test of the write.
+func writeFileCtx(ctx context.Context, in writeFileArgs) (writeFileResult, error) {
 	path, err := resolve(in.Path)
 	if err != nil {
 		return writeFileResult{}, err
@@ -450,7 +465,11 @@ func writeFile(ctx agent.Context, in writeFileArgs) (writeFileResult, error) {
 	if err != nil {
 		return writeFileResult{}, err
 	}
-	return writeFileResult{BytesWritten: len(in.Content), Diff: DiffBlock(in.Path, before, in.Content)}, nil
+	return writeFileResult{
+		BytesWritten: len(in.Content),
+		Diff:         DiffBlock(in.Path, before, in.Content),
+		Diagnostics:  lspNote(ctx, path),
+	}, nil
 }
 
 // writeFileBytes writes data through a temporary file in the target directory
@@ -533,9 +552,14 @@ type editFileArgs struct {
 type editFileResult struct {
 	Replacements int    `json:"replacements"`
 	Diff         string `json:"diff,omitempty"`
+	Diagnostics  string `json:"diagnostics,omitempty"`
 }
 
 func editFile(ctx agent.Context, in editFileArgs) (editFileResult, error) {
+	return editFileCtx(ctx, in)
+}
+
+func editFileCtx(ctx context.Context, in editFileArgs) (editFileResult, error) {
 	path, err := resolve(in.Path)
 	if err != nil {
 		return editFileResult{}, err
@@ -554,7 +578,7 @@ func editFile(ctx agent.Context, in editFileArgs) (editFileResult, error) {
 		if err != nil {
 			return editFileResult{}, err
 		}
-		return editFileResult{Replacements: reps, Diff: DiffBlock(in.Path, before, content)}, nil
+		return editFileResult{Replacements: reps, Diff: DiffBlock(in.Path, before, content), Diagnostics: lspNote(ctx, path)}, nil
 	}
 
 	// The batch form works on the in-memory copy and writes only when every
@@ -1630,12 +1654,44 @@ func MakeTools() ([]tool.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The language server instruments. They are part of the set whether or not
+	// a server is installed: a tool that says "no server for .rb, here is what
+	// it knows" is one turn spent learning something true, while a tool that
+	// is absent is a capability the model cannot even ask about. The three are
+	// read-only — they start a process, but that process only reads the tree.
+	lspDiagnosticsTool, err := functiontool.New(functiontool.Config{
+		Name: "lsp_diagnostics",
+		Description: "Asks the language server for the errors, warnings and hints in one file, worst first, as `path:line:column: severity: message`. " +
+			"Use it after a change instead of a whole build when one file is in question. A clean answer is only a clean answer when `settled` is true; " +
+			"if the server is still indexing, the result says so and you should ask again rather than conclude the file is fine. " +
+			"A file whose language has no server configured is reported as such — run the project's own build then.",
+	}, lspDiagnostics)
+	if err != nil {
+		return nil, err
+	}
+	lspDefinitionTool, err := functiontool.New(functiontool.Config{
+		Name: "lsp_definition",
+		Description: "Finds where the symbol at path:line:column is declared, as `file:line:column` plus the declaration's own source line. " +
+			"Lines and columns count from 1. Cheaper and more precise than grepping for the name when several files declare something similar.",
+	}, lspDefinition)
+	if err != nil {
+		return nil, err
+	}
+	lspReferencesTool, err := functiontool.New(functiontool.Config{
+		Name: "lsp_references",
+		Description: "Lists every place the symbol at path:line:column is used, as `file:line:column` lines, so you can see what a change would break before making it. " +
+			"Lines and columns count from 1. Set include_declaration to list the declaration among them; by default it is not, because the declaration is where the symbol is and the question is who else names it.",
+	}, lspReferences)
+	if err != nil {
+		return nil, err
+	}
 	out := []tool.Tool{
 		readFileTool, writeFileTool, editFileTool, listDirTool,
 		grepTool, globTool2, runCommandTool, commandOutputTool, moveFileTool, deleteFileTool,
 		webSearchTool, fetchURLTool, projectMapTool,
 		readFilesTool, applyPatchTool, gitStatusTool, gitDiffTool,
 		ragIndexTool, ragSearchTool,
+		lspDiagnosticsTool, lspDefinitionTool, lspReferencesTool,
 	}
 	return append(out, todoTools...), nil
 }
@@ -1659,22 +1715,28 @@ func MakeTools() ([]tool.Tool, error) {
 // asked about in plan mode, which is the moment the plan is written from
 // what the build said.
 var readOnlyNames = map[string]bool{
-	"read_file":      true,
-	"read_files":     true,
-	"list_dir":       true,
-	"project_map":    true,
-	"grep":           true,
-	"glob":           true,
-	"web_search":     true,
-	"fetch_url":      true,
-	"git_status":     true,
-	"git_diff":       true,
-	"rag_index":      true,
-	"rag_search":     true,
-	"todo_write":     true,
-	"todo_set":       true,
-	"todo_read":      true,
-	"command_output": true,
+	"read_file":   true,
+	"read_files":  true,
+	"list_dir":    true,
+	"project_map": true,
+	"grep":        true,
+	"glob":        true,
+	// The language server questions read the tree through a server process
+	// that cannot write it, and a planning turn is exactly when "what does the
+	// type checker say about this file" is worth asking without an edit.
+	"lsp_diagnostics": true,
+	"lsp_definition":  true,
+	"lsp_references":  true,
+	"web_search":      true,
+	"fetch_url":       true,
+	"git_status":      true,
+	"git_diff":        true,
+	"rag_index":       true,
+	"rag_search":      true,
+	"todo_write":      true,
+	"todo_set":        true,
+	"todo_read":       true,
+	"command_output":  true,
 }
 
 // MakeReadOnlyTools returns the subset MakeTools builds that only inspects the

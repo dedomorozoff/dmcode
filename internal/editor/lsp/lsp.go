@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -56,6 +57,7 @@ type Client struct {
 	opened      map[string]bool
 	versions    map[string]int
 	diagnostics map[string][]Diagnostic
+	diagStamp   map[string]uint64
 	diagMu      sync.RWMutex
 	onDiag      func(path string, diags []Diagnostic)
 }
@@ -112,6 +114,7 @@ func Start(serverCmd string, args []string, rootDir string, onDiag func(path str
 		opened:      make(map[string]bool),
 		versions:    make(map[string]int),
 		diagnostics: make(map[string][]Diagnostic),
+		diagStamp:   make(map[string]uint64),
 		onDiag:      onDiag,
 	}
 
@@ -262,11 +265,67 @@ func (c *Client) handleNotification(method string, params json.RawMessage) {
 			}
 			c.diagMu.Lock()
 			c.diagnostics[path] = diags
+			c.diagStamp[path]++
 			c.diagMu.Unlock()
 
 			if c.onDiag != nil {
 				c.onDiag(path, diags)
 			}
+		}
+	}
+}
+
+// DiagnosticStamp counts the diagnostic sets the server has published for
+// path. It is how "the diagnostics for the content I just opened" is *stated*
+// rather than assumed: a caller records the stamp before its didOpen or
+// didChange and waits for a different one, so a set published for the previous
+// content cannot be mistaken for an answer about the new one.
+func (c *Client) DiagnosticStamp(path string) uint64 {
+	abs, _ := filepath.Abs(path)
+	c.diagMu.RLock()
+	defer c.diagMu.RUnlock()
+	return c.diagStamp[abs]
+}
+
+// WaitDiagnostics waits for the server to publish a new set for path and
+// returns the latest one.
+//
+// The wait is a settle, not a single publish. A server may publish an empty set
+// the moment a document opens and the real one after it has type-checked —
+// returning the first would report a file with errors as clean, which is the
+// one answer a diagnostics call must never give. So every publish that arrives
+// restarts a short quiet window, and the set returned is the last one published
+// before the window ran out. A caller with a deadline still gets the best
+// answer available when it expires, with fresh=false saying it was not settled.
+func (c *Client) WaitDiagnostics(ctx context.Context, path string, after uint64, budget, settle time.Duration) ([]Diagnostic, bool) {
+	abs, _ := filepath.Abs(path)
+	deadline := time.Now().Add(budget)
+	quiet := time.Now().Add(settle)
+	var last []Diagnostic
+	settled := false
+	for {
+		stamp := c.DiagnosticStamp(abs)
+		if stamp != after {
+			after = stamp
+			last = c.GetDiagnostics(abs)
+			quiet = time.Now().Add(settle)
+			settled = true
+		}
+		now := time.Now()
+		if now.After(deadline) {
+			return last, settled
+		}
+		if settled && now.After(quiet) {
+			return last, true
+		}
+		wait := 20 * time.Millisecond
+		if settled && time.Until(quiet) < wait {
+			wait = time.Until(quiet)
+		}
+		select {
+		case <-ctx.Done():
+			return last, false
+		case <-time.After(wait):
 		}
 	}
 }
@@ -298,6 +357,13 @@ func (c *Client) closePending() {
 }
 
 func (c *Client) call(method string, params interface{}) (json.RawMessage, error) {
+	return c.callCtx(context.Background(), method, params)
+}
+
+// callCtx is call with a caller's lifetime. The editor's own requests live as
+// long as the tab does and use the plain call; the agent's tools run inside a
+// turn that can be cancelled and a budget that must hold, so they pass theirs.
+func (c *Client) callCtx(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
 	// All requests must wait for the initialize handshake: gopls processes
 	// initialize first and will not answer completion/definition requests that
 	// arrive before it. Without this gate the first completion races the init
@@ -341,6 +407,8 @@ func (c *Client) call(method string, params interface{}) (json.RawMessage, error
 			return nil, fmt.Errorf("lsp: %s server closed", method)
 		}
 		return res, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-time.After(callTimeout):
 		return nil, fmt.Errorf("lsp: %s timed out", method)
 	}
@@ -533,4 +601,52 @@ func (c *Client) Definition(path string, line, col int) (*Location, error) {
 	}
 
 	return nil, nil
+}
+
+// References asks where a symbol at a position is used. includeDecl includes
+// the declaration itself, which the agent's tool sets to false by default: a
+// definition is where the symbol is, a reference is who else names it, and a
+// list that mixes them reads as "twenty places" for a symbol used once.
+//
+// The protocol answers either a list of locations or null; a null result is an
+// empty list and not an error, because "nothing else uses this" is a real and
+// useful answer.
+func (c *Client) References(ctx context.Context, path string, line, col int, includeDecl bool) ([]Location, error) {
+	abs, _ := filepath.Abs(path)
+	res, err := c.callCtx(ctx, "textDocument/references", map[string]interface{}{
+		"textDocument": map[string]interface{}{
+			"uri": pathToURI(abs),
+		},
+		"position": map[string]interface{}{
+			"line":      line,
+			"character": col,
+		},
+		"context": map[string]interface{}{
+			"includeDeclaration": includeDecl,
+		},
+	})
+	if err != nil || len(res) == 0 {
+		return nil, err
+	}
+	var raw []struct {
+		URI   string `json:"uri"`
+		Range struct {
+			Start struct {
+				Line      int `json:"line"`
+				Character int `json:"character"`
+			} `json:"start"`
+		} `json:"range"`
+	}
+	if err := json.Unmarshal(res, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]Location, 0, len(raw))
+	for _, r := range raw {
+		out = append(out, Location{
+			Path: uriToPath(r.URI),
+			Line: r.Range.Start.Line,
+			Col:  r.Range.Start.Character,
+		})
+	}
+	return out, nil
 }

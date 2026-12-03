@@ -39,6 +39,12 @@ var classes = map[string]Class{
 	// A skill is a file this machine holds, read on the agent's initiative.
 	"skill": {Action: Read, Args: []string{"id"}},
 
+	// The language server questions read the tree through a server process
+	// that cannot write it; the file named is the resource a rule is about.
+	"lsp_diagnostics": {Action: Read, Args: []string{"path"}},
+	"lsp_definition":  {Action: Read, Args: []string{"path"}},
+	"lsp_references":  {Action: Read, Args: []string{"path"}},
+
 	// Editing. `apply_patch` names no file it can be judged by before it is
 	// parsed — the diff does — so it is reachable only by an action-wide rule.
 	"write_file":  {Action: Edit, Args: []string{"path"}},

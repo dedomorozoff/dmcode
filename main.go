@@ -29,6 +29,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/hooks"
 	"github.com/dedomorozoff/dmcode/internal/host"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
+	"github.com/dedomorozoff/dmcode/internal/lspmgr"
 	dmmcp "github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
 	"github.com/dedomorozoff/dmcode/internal/perm"
@@ -287,6 +288,10 @@ func run(opts runOptions) error {
 	// holding a machine's worth of CPU, and on Windows a child does not die
 	// with its parent.
 	defer tools.StopBackground()
+	// A language server started by a tool call is a child that does not die with
+	// its parent on Windows, and it holds a module graph in memory. Closing on
+	// the way out is the difference between a helpful process and an orphan.
+	defer lspmgr.CloseAll()
 
 	agentTools, err := tools.MakeTools()
 	if err != nil {

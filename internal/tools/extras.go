@@ -95,8 +95,9 @@ type applyPatchArgs struct {
 }
 
 type applyPatchResult struct {
-	Files []string `json:"files"`
-	Diffs string   `json:"diffs,omitempty"`
+	Files       []string `json:"files"`
+	Diffs       string   `json:"diffs,omitempty"`
+	Diagnostics string   `json:"diagnostics,omitempty"`
 }
 
 type patchPlan struct {
@@ -170,6 +171,7 @@ func applyPatch(ctx agent.Context, in applyPatchArgs) (applyPatchResult, error) 
 
 	out := applyPatchResult{}
 	var diffs strings.Builder
+	var written []string
 	for _, p := range plans {
 		if p.deleted {
 			if _, err := deleteFile(ctx, deleteFileArgs{Path: p.rel}); err != nil {
@@ -186,11 +188,19 @@ func applyPatch(ctx agent.Context, in applyPatchArgs) (applyPatchResult, error) 
 			if _, err := writeFileAtomic(p.path, p.new); err != nil {
 				return out, fmt.Errorf("%s: %w", p.rel, err)
 			}
+			written = append(written, p.path)
 		}
 		out.Files = append(out.Files, p.rel)
 		diffs.WriteString(DiffBlock(p.rel, string(p.old), string(p.new)))
 	}
 	out.Diffs = diffs.String()
+	// A patch can name ten files, so the note is asked for at most the first
+	// three that were actually written: a diagnostics block longer than the
+	// diff would bury the change the model asked for.
+	if len(written) > 3 {
+		written = written[:3]
+	}
+	out.Diagnostics = lspNote(ctx, written...)
 	return out, nil
 }
 

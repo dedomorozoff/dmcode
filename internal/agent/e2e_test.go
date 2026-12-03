@@ -400,6 +400,13 @@ var requiredArgs = map[string][]string{
 	"ask_user":    {"options", "question"},
 	"sub_agent":   {"task"},
 	"switch_mode": {"mode"},
+	// The language server questions: a path is what they are about, and a
+	// position tool without a line has nothing to look at. `column` and
+	// `include_declaration` default, so neither is required — a model that
+	// names a line and no column means the start of that line.
+	"lsp_diagnostics": {"path"},
+	"lsp_definition":  {"line", "path"},
+	"lsp_references":  {"line", "path"},
 	// The background command's handle: there is nothing to ask about without
 	// it, so it is required — and it is the only thing that is, which is what
 	// makes a question about a command one field.
