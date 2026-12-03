@@ -102,6 +102,51 @@ func TestTheLogoRampKeepsItsWidth(t *testing.T) {
 	}
 }
 
+// TestAnActiveBadgeStandsOffTheBar is the guard on the report "ACT WORKING
+// блеклый цвет". A badge is a filled chip, not a word: it has to be found
+// without reading it, and both of the roles it used to borrow were *text*
+// colours — a forest green and a dark goldenrod chosen to sit on white. Behind
+// two letters on a dark band those are smudges, and the status bar said nothing
+// at a glance.
+//
+// Two numbers, each an answer to a different question: luminance says the fill
+// is a bright thing rather than a dark one, and the contrast against the band
+// says it is a chip on the band rather than a shade of it. READY is deliberately
+// not in the list — a quiet chip is the whole point of the resting state.
+func TestAnActiveBadgeStandsOffTheBar(t *testing.T) {
+	band := mustHex(t, hexBarBg)
+	for _, b := range []struct {
+		name  string
+		style lipgloss.Style
+		hex   string
+	}{
+		{"ACT", styleBadgeAct, hexBadgeAct},
+		{"PLAN", styleBadgePlan, hexBadgePlan},
+		{"WORKING", styleBadgeBusy, hexBadgeWork},
+		{"STOPPED", styleBadgeStop, hexBadgeStop},
+	} {
+		fill := mustHex(t, b.hex)
+		// The constant and the style have to be the same colour: a test that only
+		// measured the constant would pass while the badge rendered something
+		// else, which is the drift a palette file exists to stop.
+		want := "48;2;" + strconv.Itoa(int(fill.r)) + ";" + strconv.Itoa(int(fill.g)) + ";" + strconv.Itoa(int(fill.b))
+		if got := backgroundSGR(b.style.Render("x")); !strings.Contains(got, want) {
+			t.Errorf("%s renders with %q, want the %s fill (%s)", b.name, got, b.hex, want)
+		}
+		if l := luminance(fill); l < 0.28 {
+			t.Errorf("%s is drawn at luminance %.2f; a chip that dark reads as a word on the bar, not as a badge", b.name, l)
+		}
+		if r := contrastRatio(fill, band); r < 3 {
+			t.Errorf("%s stands at %.1f:1 against the status bar, so it does not read as a chip on it", b.name, r)
+		}
+		// The letters are black on the fill, which is why the fill has to be the
+		// bright half of the pair.
+		if r := contrastRatio(fill, rgb{0, 0, 0}); r < 4.5 {
+			t.Errorf("%s is %.1f:1 against its own black text", b.name, r)
+		}
+	}
+}
+
 // rgb is the palette in the units the contrast formula wants.
 type rgb struct{ r, g, b float64 }
 
