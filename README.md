@@ -941,7 +941,7 @@ refresh (the start, the end of a turn, a `/cd`, leaving the editor), read off
 the frame rather than on it, so an unreadable tree says `status unavailable`
 instead of printing zeros about a clean tree nobody checked.
 
-Commands: `/setup` `/models` `/model <id>` `/tools` `/skills` `/history` `/lang` `/mode` `/cd` `/mouse` `/proxy` `/new` `/sessions` `/resume` `/rewind` `/compact` `/todo` `/changes` `/editor` `/image` `/unimage` `/stats` `/clear` `/copy` `/sidebar` `/debug` `/help` `/quit`
+Commands: `/setup` `/models` `/model <id>` `/tools` `/skills` `/agents` `/history` `/lang` `/mode` `/cd` `/mouse` `/proxy` `/new` `/sessions` `/resume` `/rewind` `/compact` `/todo` `/changes` `/editor` `/image` `/unimage` `/stats` `/clear` `/copy` `/sidebar` `/debug` `/help` `/quit`
 
 ## Commands
 
@@ -1028,9 +1028,25 @@ a restart. Set `DMCODE_SESSIONS_DIR` to keep them beside a project instead.
   `d` deletes (twice — a deleted session cannot be brought back), `esc` closes.
   `/resume <id>` opens one directly.
 
-The undo journal is memory-only: a resumed session has no undo history, exactly
-as it has no in-memory change tally, so `ctrl+z` in a restored session rewinds
-the conversation and has no files to put back.
+### The undo journal survives the process
+
+A journal is written to `~/.dmcode/checkpoints/<session>/` as each turn runs —
+`journal.jsonl` and a content-addressed blob for every file a write replaced
+(`DMCODE_CHECKPOINTS_DIR` moves the root). That is what makes a rewind reach
+back **after a restart**: kill dmcode, `dmcode -s`, `/rewind`, and the file the
+last turn wrote is back. The blobs are why a 6 MB file comes back intact: the
+content is never inlined in the journal line, which would hit the same per-line
+limit that loses a large event in the session store.
+
+- **`/rewind` takes three forms:** bare (both halves; `ctrl+z` is the same
+  thing, one keypress), `/rewind chat` — the conversation only, leaving the work
+  on disk — and `/rewind files` — the files only, leaving the transcript and the
+  model's memory as they are.
+- Sessions are kept for **30 days** and the newest **64 turns** each; unreferenced
+blobs are collected with their turn. A journal that cannot be written does not
+fail the turn: the rewind says the content was not saved instead of pretending.
+- `-p` writes the same journal, so a headless turn is rewindable when the same
+  conversation is resumed in the interface.
 
 A failed request is retried on the same endpoint before the pool moves on: three
 attempts by default, with a growing pause, so a rate limit no longer ends a turn.

@@ -66,10 +66,14 @@
 >   strand the runner — the UI test covers the pending-mode bookkeeping only;
 > - yolo mode has unit tests for the binding, the tool set and the badge, but no
 >   TUI session has been driven through a real yolo turn;
-> - the file half of a rewind (the turn journal in `internal/tools/undo.go`) is
->   unit-tested against the tools, but no live session has been rewound after a
->   real tool-writing turn — the UI wiring is covered by a transcript assertion
->   on the unrestorable branch only;
+> - the file half of a rewind (the turn journal in `internal/tools/undo.go`,
+>   persisted by `journal.go`) is unit-tested and driven through a real turn in
+>   `internal/host/checkpoint_test.go`, and the restart itself was checked on the
+>   real binary with two processes — but no *key press* has been driven in a
+>   live TUI session, so the overlay between `bindJournal`, `ctrl+z` and the
+>   transcript is covered by tests of its parts, not of the whole;
+> - `/rewind files` and `/rewind chat` are covered by UI tests against the real
+>   journal; nobody has driven them against a live endpoint;
 > - skills, RAG and `/compact` have unit and wire-shape tests, but no live model
 >   has called `skill` or `rag_search`, and `/compact` has not been driven
 >   through a real TUI turn against an endpoint;
@@ -87,8 +91,9 @@
 > against a real endpoint; the rest was confirmed in the TUI by hand.
 >
 > Known gaps, deliberately left and documented in the code: the workspace
-> boundary is lexical and a symlink can escape it, and the turn journal is
-> memory-only, so a resumed session has nothing to undo. (A rewind erases the
+> boundary is lexical and a symlink can escape it. The turn journal is no longer
+> one of them — it is written to `~/.dmcode/checkpoints`, so a resumed session
+> can undo its last turns; see §1, "The turn journal". (A rewind erases the
 > prompt from both halves of the input history now — memory and
 > `~/.dmcode/history.jsonl`. Process trees are killed everywhere too: a
 > cancelled turn takes down what `run_command` started and interrupts a
@@ -918,8 +923,50 @@ rules hold it together, each with a test in `internal/tools/undo_test.go`:
   print as a number.
 
 `ResetChanges` clears the journal along with the tally, so `/new` cannot let a
-rewind reach back into a previous session's files. The journal is memory-only:
-a resumed session has no undo history, exactly as it has no in-memory tally.
+rewind reach back into a previous session's files.
+
+### The journal on disk
+
+`internal/tools/journal.go` gives that stack a file, because a rewind that dies
+with the process is a safety net with a hole in it:
+`~/.dmcode/checkpoints/<session>/journal.jsonl` plus `blobs/<sha256>` for the
+content each write replaced (`DMCODE_CHECKPOINTS_DIR` overrides the root). Four
+decisions:
+
+- **The line is appended as the turn runs, not written at the end.** The turn a
+  rewind is most needed for is the one that was killed, and a journal written
+  after it would be empty in exactly that case.
+- **Content never goes into the line.** It goes into a blob named by its hash.
+  Inlining it would hit the same per-line limit that loses a 6 MB screenshot's
+evidence in `memsession` — and the file most worth restoring is often the big
+  one. `TestABigFileSurvivesTheJournal` asserts both halves: the line stays
+  small, the content comes back.
+- **The file is a stack, so an undo rewrites it without the group it popped.**
+  An undone turn that stayed in the file would be undone twice after a restart.
+  `TestARewindDoesNotJournalItself` is the guard, and it also pins the other
+  half: the restore writes through the bare writer, never through
+  `writeFileAtomic`.
+- **A write that cannot be journaled does not fail the turn.** The tool's job
+  is to write; the entry is recorded as `lost`, and a later rewind says the
+  content was not saved rather than restoring a guess. `JournalProblem()` is
+  how the UI reports it, at the one moment it matters.
+
+The journal is bound to a session by `uiModel.bindJournal()`, called at start,
+on `/new` and on `/sessions`; `host.Open` does the same for `-p`, so a headless turn
+is rewindable when the same conversation is resumed in the interface. `/new`
+detaches rather than deletes: the old conversation's checkpoints belong to it,
+and `/sessions` can still switch back.
+
+`/rewind` takes three forms — bare (both halves, `ctrl+z` is the fast key),
+`/rewind chat` and `/rewind files`. The plan called for a menu; arguments were
+chosen instead because the overlay machinery is a second thing to get wrong for
+a choice of three, and both spellings fit in the `/` list's description.
+
+Bounds: a group per turn up to `checkpointMaxGroups` (64), content addressed
+blobs collected when a group goes, and session directories older than 30 days
+removed when any journal is opened. `checkpointsRoot` is overridden in the `ui`
+and `host` test packages by a `TestMain`, because a suite that binds the real
+one leaves a directory per run in the user's home — §5's trap, one package over.
 
 ---
 
