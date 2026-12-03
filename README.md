@@ -177,7 +177,7 @@ restart offer with a larger `-c` remains the answer.
 
 The agent works on files and a shell, rather than just talking:
 
-`read_file` · `read_files` · `write_file` · `edit_file` · `apply_patch` · `list_dir` · `grep` · `glob` · `run_command` · `command_output` · `move_file` · `delete_file` · `project_map` · `git_status` · `git_diff` · `rag_index` · `rag_search` · `skill`
+`read_file` · `read_files` · `write_file` · `edit_file` · `apply_patch` · `list_dir` · `grep` · `glob` · `run_command` · `command_output` · `move_file` · `delete_file` · `project_map` · `git_status` · `git_diff` · `rag_index` · `rag_search` · `skill` · `lsp_diagnostics` · `lsp_definition` · `lsp_references`
 
 `project_map` is the one to reach for first. It answers "what is this project"
 in a single call — the directory tree, the languages it is written in, and the
@@ -335,6 +335,41 @@ By default the index covers the workspace. Call `rag_index` with
 rather than in a file. `rag_search` never rebuilds the index itself: a stale
 index is stale until the next `rag_index`, which is what keeps a search from
 turning into a surprise walk of the whole tree.
+
+## The language server as a tool
+
+The editor has had a language server for a while; the agent did not, and its
+only way to learn what a compiler thinks was a whole `go build` through the
+shell. Three tools now ask the server directly:
+
+- `lsp_diagnostics(path)` — errors, warnings and hints for one file, worst
+  first, as `internal/ui/ui.go:412:5: error: undefined: foo`.
+- `lsp_definition(path, line, column)` — where the symbol is declared, plus the
+  declaration's own source line.
+- `lsp_references(path, line, column)` — every place it is used. The declaration
+  is left out unless `include_declaration` is set, because the declaration is
+  where the symbol *is* and the question is who else names it.
+
+Lines and columns count from **1**, as an editor shows them, and the answer uses
+the same `path:line:column` shape as a citation — so a diagnostic the agent
+repeats in its reply is a line you can click.
+
+`settled` is the part worth knowing: a server that has not finished indexing has
+published nothing, and "no problems" then would be a lie the model builds on. An
+unsettled empty answer says so and asks to be asked again.
+
+Servers: gopls (`.go`), typescript-language-server (`.ts`, `.tsx`, `.js`, `.jsx`),
+pyright-langserver (`.py`), rust-analyzer (`.rs`), clangd (`.c`, `.h`, `.cc`,
+`.cpp`, `.hpp`). A file whose language has no entry is told so, with the list it
+knows. At most two servers run at once (`DMCODE_LSP_MAX`); the least recently
+used one is closed when a third language is asked about, because a module graph
+is the memory.
+
+**After a write**, with `DMCODE_LSP=1`, a warm server's diagnostics are attached
+to the write's own result — so the model learns it broke the file in the same
+call that broke it. Off by default: it costs up to 700 ms on a warm server, and
+a write never *starts* a server. The explicit tools always work; asking is
+asking.
 
 ## Interface language
 

@@ -77,6 +77,15 @@
 > - skills, RAG and `/compact` have unit and wire-shape tests, but no live model
 >   has called `skill` or `rag_search`, and `/compact` has not been driven
 >   through a real TUI turn against an endpoint;
+> - the language server tools are driven against a **real gopls** (diagnostics,
+>   definition and the note a write carries) and against a fake server for the
+>   settle rules, but no live model has called one in a session, and only the
+>   Go entry of the server table has ever been run: the `.ts`, `.py`, `.rs` and
+>   `.c` commands come from each server's own documentation;
+> - the write-time diagnostics are opt-in (`DMCODE_LSP=1`) and the 700 ms budget
+>   has been measured only on a small module — a large one may answer too late
+>   and the note is then simply absent, which is the designed behaviour and has
+>   not been seen in practice;
 > - the Linux/macOS clipboard image ladder (`clipimg` on `wl-paste`/`xclip`/
 >   `osascript`) is unit-tested through the injected-command seam and compiles
 >   for both platforms, but no real Wayland, X11 or macOS clipboard has ever
@@ -858,6 +867,52 @@ do not have to be rewritten to work here. Four decisions hold it together:
 `main.go` appends the tool to both the act and read-only sets, so plan mode and
 sub-agents can load a skill. `skillLines` travels to the UI separately for
 `/skills`; it is a display list, not the tool's catalogue.
+
+### The language server
+
+`internal/lspmgr` is the agent's half of the language servers. The editor's
+client (`internal/editor/lsp`) was not rewritten: it gained three things —
+`References`, a context on a request, and a diagnostics stamp — and everything
+else lives in the manager.
+
+Five decisions:
+
+- **A server is started by a question, never by a write.** `Warm` is what a
+write calls, and it answers "nothing" when no server is running. A write that
+spent four seconds loading a module graph is a write that froze the turn, and
+the first write of a session is exactly when nothing is warm.
+- **"Clean" and "did not answer" are different.** The client counts the
+diagnostic sets published per document; a caller records the stamp before its
+`didOpen`/`didChange` and waits for a different one. The wait is a *settle* —
+every publish restarts a 250 ms quiet window — because a server may publish an
+empty set on open and the real one after type-checking, and returning the first
+would report a file with errors as clean. `settled=false` reaches the model as
+"ask again", never as "fine". `TestTheEmptyFirstPublishIsNotTheAnswer` is the
+guard.
+- **Every line number crossing the boundary is converted.** LSP counts from
+zero; the tools take and return one-based numbers, and `TestTheDiagnosticsToolCountsFromOne`
+asserts the `main.go:6:` in the output rather than the 5 the server sent.
+- **The cap is memory, and LRU is the whole policy.** At most `DMCODE_LSP_MAX`
+(two) servers; asking about a third language closes the least recently used one,
+because the alternative is refusing to answer while module graphs the turn does
+not need sit in memory. A question in flight on the closed server fails, which
+is worse for that one call and better for everything after.
+- **A file is synced, not opened once.** The agent reads the file from disk on
+every question and sends a `didChange` when the text differs from what it last
+sent; without that, a write followed by a diagnostics call describes the file
+that used to be there. When nothing changed and the server has already spoken,
+the cached set *is* the answer — waiting for a publish that is not coming was a
+real bug the fake server found.
+
+The three tools are in `internal/tools/lsp.go`, registered in `MakeTools`, part
+of `readOnlyNames` (a server process reads the tree and cannot write it) and
+classified as `Read` in `internal/perm`. `main` defers `lspmgr.CloseAll()`: on
+Windows a child does not die with its parent, and a language server is a large
+child.
+
+`tools.SetRoot` calls `lspmgr.SetRoot`, so `/cd` closes the servers rooted in the
+old tree — a diagnostic about a file the agent no longer works in is a true
+answer to a question nobody asked.
 
 ### Local retrieval
 
