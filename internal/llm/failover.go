@@ -81,6 +81,21 @@ type RetryEvent struct {
 	// session started on: the pool has already moved by the time a retry
 	// happens on a later member.
 	Provider config.Provider
+	// Shrink is set when the resend is not a backoff but the same question with
+	// a smaller request: the endpoint named a character cap the full tool set
+	// exceeded. A transcript that printed "attempt 1/1 in 0ms" for it would be
+	// answering a question nobody asked.
+	Shrink *Shrink
+}
+
+// Shrink records what a character cap cost: the figure the endpoint stated, and
+// how much of the request survived it.
+type Shrink struct {
+	Cap     int
+	Kept    int
+	Total   int
+	Dropped []string
+	Trimmed int // conversation messages dropped from the front
 }
 
 // NewFailoverModel builds the pool for a session: the providers the user asked
@@ -103,6 +118,7 @@ func NewFailoverModel(ctx context.Context, pool []config.Provider, backups Backu
 		if err != nil {
 			return nil, err
 		}
+		noteRetries(LLM, onRetry)
 		members = append(members, PoolMember{Prov: p, LLM: LLM})
 	}
 	if len(members) == 0 {
@@ -115,6 +131,15 @@ func NewFailoverModel(ctx context.Context, pool []config.Provider, backups Backu
 		onRetry:  onRetry,
 		retry:    RetryPolicyFromEnv(),
 	}, nil
+}
+
+// noteRetries hands the chat client the same callback the pool uses, so a
+// request it had to shrink can say so in the transcript. A responses-wire client
+// has no such retry, and a nil callback is a silent shrink.
+func noteRetries(m model.LLM, fn func(RetryEvent)) {
+	if cm, ok := m.(*chatModel); ok {
+		cm.setRetryNotifier(fn)
+	}
 }
 
 func (f *failoverModel) Name() string {
@@ -176,6 +201,7 @@ func (f *failoverModel) extend(ctx context.Context) error {
 		if f.hasLocked(m.Prov) {
 			continue
 		}
+		noteRetries(m.LLM, f.onRetry)
 		f.members = append(f.members, m)
 	}
 	return nil
@@ -315,6 +341,14 @@ func (f *failoverModel) GenerateContent(ctx context.Context, req *model.LLMReque
 // for one — is still describing a single endpoint, so it gets a second chance
 // like any other.
 func retryable(err error) bool {
+	// A character cap belongs to the host that stated it, not to the request:
+	// another member of the pool may have room for the same conversation. The
+	// same host is still not asked again — sameEndpointRetryable says so — and
+	// the model has already tried once with a shrunk request.
+	var tooBig *PayloadTooLargeError
+	if errors.As(err, &tooBig) {
+		return true
+	}
 	var pe *providerError
 	if errors.As(err, &pe) {
 		return pe.retryable()

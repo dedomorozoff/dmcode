@@ -130,6 +130,7 @@ func (m *uiModel) helpRows(inner int) []string {
 	entry("/image <path>", "attach a picture")
 	entry("/unimage", "drop the last picture")
 	entry("/copy", "copy the agent's reply")
+	entry("/export <file.md>", "save the conversation as Markdown")
 	entry("/new [name]", "start a new session")
 	entry("/sessions", "switch between saved sessions")
 	entry("/resume <id>", "open a saved session")

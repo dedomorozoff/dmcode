@@ -81,6 +81,15 @@ variable is set. Some options need no key at all; others are your own endpoints
 > [enter.pollinations.ai/keys](https://enter.pollinations.ai/keys), and picked up
 > automatically once that variable is set. Most of its catalogue runs on the
 > free Quest Pollen tier with no card, so it is metered rather than paid.
+>
+> The anonymous host also caps a whole request at **16,000 characters**, counting
+> the messages *and* the tool declarations — about four thousand tokens, less than
+> dmcode's twenty-eight tools alone. When that happens dmcode learns the figure,
+> drops the least useful tools (and, if it must, older conversation) until the
+> request fits, and resends it once. The transcript says how many tools survived;
+> a coding turn keeps the core — read, write, edit, list, grep, glob, shell — and
+> loses the conveniences. For the full set, use a local model or a keyed
+> endpoint.
 
 A custom endpoint is three variables in the environment:
 
@@ -435,8 +444,10 @@ Replies are laid out as markdown, not re-wrapped as plain prose:
 - `#`–`######` headings, `**bold**`, `*italic*` and `` `code` `` are styled and
   the markers consumed. Emphasis carries colour as well as weight, so it stays
   visible on terminals whose font has no separate bold face.
-- Fenced code blocks keep their indentation; an over-long line is cut rather
-  than wrapped, since a wrapped code line reads as a different line of code.
+- Fenced code blocks keep their indentation and are coloured by the language
+  their fence names (`go`, `python`, `json`); a block with no tag keeps the one
+  code colour. An over-long line is cut rather than wrapped, since a wrapped
+  code line reads as a different line of code.
 - Pipe tables become aligned columns, and a table too wide for the panel sheds
   its borders and shrinks instead of breaking the frame.
 - `>` blockquotes become indented asides, and `---` becomes a rule.
@@ -803,6 +814,36 @@ The badge is the point. Yolo is the one badge drawn in the warning colour, and i
 stays on screen for the whole turn, because the user has to be able to see that
 the agent is not going to ask before they stop watching.
 
+## The look
+
+The interface is drawn from one palette (`internal/ui/theme.go`), and the
+palette is chosen by **role** rather than by taste at each call site: a reply, a
+tool call, a prompt, a failure, a hint and a heading each have a name, and one
+file decides what pigment that name is. Every text colour keeps at least 3:1
+against **both** black and white, so a label stays readable on a light profile
+as well as a dark one — a test measures that, rather than an eye.
+
+The reply itself is deliberately **not** coloured: it is the one thing on
+screen that has to be readable on whatever terminal you use, and a fixed white
+foreground vanishes on a light one. The frame around it is rounded and quiet,
+the sidebar is one step quieter than the chat, and the input box is the only
+frame drawn in the accent — it is the one place you act. The logo is a six-row
+ramp from the accent to the brand's rose, and the sidebar's small rendition
+walks the same ramp, so the banner and the panel are recognisably one name.
+
+The transcript has a rhythm: a blank row before each turn of yours and before
+the answer that closes a tool round, and a `▌` down the side of your prompt, so
+a long session can be skimmed instead of read. The first screen's shortcuts are
+a two-column key map rather than a run-on line — and a wrapped line again when
+the panel is too narrow for columns, because half a hint is not a hint. The
+marks in front of a tool call and its output are `●` and `│`, chosen because the
+more expressive `⏺` and `⎟` are missing from both Cascadia Mono and Consolas and
+would be boxes on a machine without a symbol fallback.
+
+Still ahead, and listed in the roadmap: a real light theme (`/theme`), a turn
+header with a time and an edit count, and bringing the editor onto the same
+palette.
+
 ## Keys
 
 | | |
@@ -976,7 +1017,7 @@ refresh (the start, the end of a turn, a `/cd`, leaving the editor), read off
 the frame rather than on it, so an unreadable tree says `status unavailable`
 instead of printing zeros about a clean tree nobody checked.
 
-Commands: `/setup` `/models` `/model <id>` `/tools` `/skills` `/agents` `/history` `/lang` `/mode` `/cd` `/mouse` `/proxy` `/new` `/sessions` `/resume` `/rewind` `/compact` `/todo` `/changes` `/editor` `/image` `/unimage` `/stats` `/clear` `/copy` `/sidebar` `/debug` `/help` `/quit`
+Commands: `/setup` `/models` `/model <id>` `/tools` `/skills` `/agents` `/history` `/lang` `/mode` `/cd` `/mouse` `/proxy` `/new` `/sessions` `/resume` `/rewind` `/compact` `/export <file.md>` `/todo` `/changes` `/editor` `/image` `/unimage` `/stats` `/clear` `/copy` `/sidebar` `/debug` `/help` `/quit`
 
 ## Commands
 
@@ -1062,6 +1103,12 @@ a restart. Set `DMCODE_SESSIONS_DIR` to keep them beside a project instead.
 - `/sessions` lists what is there, searchable by typing; `enter` switches,
   `d` deletes (twice — a deleted session cannot be brought back), `esc` closes.
   `/resume <id>` opens one directly.
+- `/export <file.md>` writes the whole conversation as one Markdown document.
+  The prose stays prose and the tool traffic is folded into `<details>` blocks,
+  so a turn that made twenty reads reads as its answer with the working one
+  click away; a diff stays a diff. The target must be inside the workspace, and
+  the file is a copy of the conversation rather than an edit the agent made — a
+  rewind does not take it back.
 
 ### The undo journal survives the process
 
@@ -1200,6 +1247,7 @@ internal/ask         the ask_user broker and its timer
 internal/clipimg     reads a picture off the system clipboard (Windows DIB; wl-paste/xclip on Linux; osascript on macOS)
 internal/compact     manual /compact: summarize older events and append the summary
 internal/config      endpoints, the provider presets, the setup wizard, the proxy
+internal/export      a stored conversation as one Markdown document, tools folded
 internal/discover    finds the providers that actually answer, starts llama-server
 internal/editor      the workspace editor: tree, git, terminal, splits, LSP, picture view
 internal/i18n        English source strings and the Russian catalog
@@ -1255,10 +1303,12 @@ needs a real figure rather than a guess.
 
 ## Roadmap
 
-Plans are in [ROADMAP.md](ROADMAP.md). What is still open there: permissions for
-dangerous commands, `/export` for a conversation to a file, path completion in
-the prompt, and loading a project's own rules file into the system prompt.
-Context compaction and LSP in the editor have landed.
+Plans are in [ROADMAP.md](ROADMAP.md). What is still open there: `auto-edit` in
+the permissions engine, collapsing long tool output, `@path` completion in the
+prompt, and the visual layer's next steps — a real light/dark theme, spacing
+between turns, and the editor on the chat's palette. Context compaction,
+`/export`, syntax highlighting inside reply code blocks, and the
+language-server tools for both the editor and the agent have landed.
 
 ## License
 

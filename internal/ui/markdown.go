@@ -5,6 +5,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/dedomorozoff/dmcode/internal/editor/syntax"
 )
 
 // Markdown rendering for the agent's replies.
@@ -21,19 +23,12 @@ import (
 
 var (
 	styleH1      = lipgloss.NewStyle().Bold(true).Foreground(cAccent)
-	styleH2      = lipgloss.NewStyle().Bold(true).Foreground(cAgent)
+	styleH2      = lipgloss.NewStyle().Bold(true).Foreground(cAccent2)
 	styleH3      = lipgloss.NewStyle().Bold(true)
 	styleCodeBlk = lipgloss.NewStyle().Foreground(cAgent)
 	styleBullet  = lipgloss.NewStyle().Foreground(cDim)
 	styleRule    = lipgloss.NewStyle().Foreground(cBorder)
 	styleItalic  = lipgloss.NewStyle().Italic(true)
-
-	// cEmph carries the emphasis in colour as well as weight. Weight alone is not
-	// enough: many terminals ship a font with no separate bold face and do not
-	// synthesise one, so a bold span in the same colour as its surroundings comes
-	// out looking exactly like the rest of the line. A second, louder channel
-	// makes the emphasis visible on those terminals too.
-	cEmph = lipgloss.Color("14")
 )
 
 // mdIndent is the gutter a code block keeps so it reads as a block rather than
@@ -54,6 +49,13 @@ var renderCalls int
 // row.style — that would nest the escape sequences and the width accounting
 // would stop matching what the terminal draws.
 func renderMarkdown(text string, width int, base lipgloss.Style) []string {
+	return renderMarkdownWith(text, width, base, nil)
+}
+
+// renderMarkdownWith is renderMarkdown with a highlighter for fenced code
+// blocks. syn may be nil, in which case every block keeps the single code
+// style — the plain path the tests and any caller without an editor use.
+func renderMarkdownWith(text string, width int, base lipgloss.Style, syn *syntax.Highlighter) []string {
 	renderCalls++
 	if width < 1 {
 		width = 1
@@ -63,32 +65,51 @@ func renderMarkdown(text string, width int, base lipgloss.Style) []string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 
 	var out []string
-	inCode := false
 
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); i++ {
 		raw := lines[i]
 		trimmed := strings.TrimSpace(raw)
 
-		// A fence toggles the code block. The closing fence is matched on
-		// indentation too, because a block nested in a list item keeps its
-		// fence indented.
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			inCode = !inCode
-			continue
-		}
-		if inCode {
-			out = append(out, wrapCodeLine(raw, width)...)
+		// A fence opens a code block, and the block is collected whole: a
+		// highlighter needs the lines together, because a block comment or a
+		// multi-line string is one token and colouring line by line would break
+		// it at the first line that is only half a token. The closing fence is
+		// the same marker; a block that never closes is the normal shape of a
+		// reply that is still streaming, so the rest of the text is the block.
+		if lang, ok := fence(trimmed); ok {
+			var block []string
+			end := i + 1
+			for ; end < len(lines); end++ {
+				if _, closing := fence(strings.TrimSpace(lines[end])); closing {
+					break
+				}
+				block = append(block, lines[end])
+			}
+			out = append(out, renderCodeBlock(block, lang, width, syn)...)
+			i = end
 			continue
 		}
 		if trimmed == "" {
+			// One blank row is a gap; two are a hole. A heading and a rule already
+			// append the gap that belongs after them, so the blank line the author
+			// wrote underneath is the same gap written twice — and "## Готово"
+			// followed by two empty rows reads as a missing paragraph, not as
+			// spacing. Runs are collapsed here rather than trimmed at the end, so
+			// a gap inside a fenced block (which never passes through this branch)
+			// keeps every blank line it has.
+			if len(out) > 0 && out[len(out)-1] == "" {
+				continue
+			}
 			out = append(out, "")
 			continue
 		}
 		// Horizontal rule: three or more of -, * or _ on their own.
 		if isRule(trimmed) {
 			out = append(out, styleRule.Render(strings.Repeat("─", width)))
-			out = append(out, "")
+			if len(out) < 2 || out[len(out)-2] != "" {
+				out = append(out, "")
+			}
 			continue
 		}
 		// Tables are collected first: they span several lines, so each row has to
@@ -121,7 +142,12 @@ func renderMarkdown(text string, width int, base lipgloss.Style) []string {
 				st = styleH2
 			}
 			out = append(out, wrapInline(body, width, st)...)
-			out = append(out, "")
+			// The gap under a heading is the heading's own; a blank row already
+			// open (from the heading before it, or from the end of a table) is
+			// that gap.
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
 			continue
 		}
 		// Bulleted list. The marker becomes a bullet and the body is wrapped to
@@ -153,6 +179,53 @@ func renderMarkdown(text string, width int, base lipgloss.Style) []string {
 	return out
 }
 
+// fence reports whether the line is a code fence and returns the language tag
+// from its info string. Both ``` and ~~~ are accepted, and the tag is the first
+// word, so "```go title=x" is Go. An empty tag means a plain block, which keeps
+// the single code style: there is no language to colour by, and guessing one
+// from the text would restyle a block the author deliberately left plain.
+func fence(s string) (lang string, ok bool) {
+	for _, mark := range []string{"```", "~~~"} {
+		if rest, found := strings.CutPrefix(s, mark); found {
+			fields := strings.Fields(rest)
+			if len(fields) == 0 {
+				return "", true
+			}
+			return fields[0], true
+		}
+	}
+	return "", false
+}
+
+// renderCodeBlock lays out a fenced block. A named language asks the
+// highlighter for that language's colours; everything else falls back to the
+// single code style. The plain path is also the safety net for a highlighter
+// that answers nothing.
+func renderCodeBlock(lines []string, lang string, width int, syn *syntax.Highlighter) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+	clean := make([]string, len(lines))
+	for i, l := range lines {
+		clean[i] = strings.TrimRight(l, " \t")
+	}
+	text := strings.Join(clean, "\n")
+	if lang != "" && syn != nil && text != "" {
+		if rows := syn.HighlightLang(lang, text, nil); len(rows) > 0 {
+			var out []string
+			for _, r := range rows {
+				out = append(out, indentCodeRow(r, width)...)
+			}
+			return out
+		}
+	}
+	var out []string
+	for _, l := range clean {
+		out = append(out, wrapCodeLine(l, width)...)
+	}
+	return out
+}
+
 // wrapCodeLine keeps a code line as it is. An over-long line is hard-cut rather
 // than wrapped: a wrapped code line reads as a second, different line of code.
 func wrapCodeLine(raw string, width int) []string {
@@ -168,6 +241,25 @@ func wrapCodeLine(raw string, width int) []string {
 	var out []string
 	for _, chunk := range cutToWidth(content, avail) {
 		out = append(out, prefix+styleCodeBlk.Render(chunk))
+	}
+	return out
+}
+
+// indentCodeRow gives one already-styled code row the block's gutter and cuts
+// it to the panel. Cutting after styling is safe because cutCells measures
+// cells and is escape-aware, so an escape sequence is never split.
+func indentCodeRow(styled string, width int) []string {
+	prefix := mdIndent
+	avail := width - ansi.StringWidth(prefix)
+	if avail < 4 {
+		avail, prefix = width, ""
+	}
+	if ansi.StringWidth(styled) == 0 {
+		return []string{""}
+	}
+	var out []string
+	for _, chunk := range cutToWidth(styled, avail) {
+		out = append(out, prefix+chunk)
 	}
 	return out
 }

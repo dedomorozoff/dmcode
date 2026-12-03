@@ -245,7 +245,7 @@ func (m *uiModel) buildFrame() string {
 		if strip := m.pendingStrip(); strip != "" {
 			parts = append(parts, strip)
 		}
-		parts = append(parts, stylePanel.Width(m.width).Render(m.input.View()))
+		parts = append(parts, styleInputPanel.Width(m.width).Render(m.input.View()))
 	}
 
 	frame := lipgloss.JoinVertical(lipgloss.Left, parts...)

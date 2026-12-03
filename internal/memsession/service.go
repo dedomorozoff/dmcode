@@ -551,6 +551,20 @@ func (s *Service) TranscriptOf(appName, userID, sessionID string, maxTurns int) 
 	if maxTurns <= 0 {
 		maxTurns = 10
 	}
+	return s.transcript(appName, userID, sessionID, maxTurns)
+}
+
+// FullTranscript renders every exchange the store holds, for an export.
+//
+// It is a separate entry point rather than TranscriptOf(…, a large number) so
+// the one caller that means "all of it" says so, and the constant a resumed
+// session uses for "a few lines" stays where it is.
+func (s *Service) FullTranscript(appName, userID, sessionID string) (Transcript, error) {
+	return s.transcript(appName, userID, sessionID, 0)
+}
+
+// transcript is the walk both entry points share. maxTurns 0 means everything.
+func (s *Service) transcript(appName, userID, sessionID string, maxTurns int) (Transcript, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -569,7 +583,7 @@ func (s *Service) TranscriptOf(appName, userID, sessionID string, maxTurns int) 
 	}
 	var pairs []pair
 	var pending []Entry
-	for i := len(st.events) - 1; i >= 0 && len(pairs) < maxTurns; i-- {
+	for i := len(st.events) - 1; i >= 0 && (maxTurns == 0 || len(pairs) < maxTurns); i-- {
 		ev := st.events[i]
 		text := eventText(ev)
 		if ev.Author == userAuthor && text != "" {

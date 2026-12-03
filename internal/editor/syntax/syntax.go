@@ -83,10 +83,32 @@ func (h *Highlighter) getStyle(tt chroma.TokenType) lipgloss.Style {
 // without losing the theme's colours. Empty input comes back as one empty
 // row; the input's trailing newline does not produce one.
 func (h *Highlighter) HighlightCode(filename, text string, decorate func(lipgloss.Style) lipgloss.Style) []string {
-	text = strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	if text == "" {
-		return []string{""}
+	return h.highlight(matchLexer(filename, text), text, decorate)
+}
+
+// HighlightLang tokenizes text with the lexer for a language tag — the word a
+// Markdown fence carries ("go", "python", "json") — rather than a filename.
+// lexers.Get accepts an alias, a name or an extension, so "go" and "main.go"
+// land on the same lexer. A tag nobody knows is analysed from the text, and
+// plain text is the last answer, so a fence naming a language dmcode has no
+// lexer for still renders its code.
+func (h *Highlighter) HighlightLang(lang, text string, decorate func(lipgloss.Style) lipgloss.Style) []string {
+	var lexer chroma.Lexer
+	if lang != "" {
+		lexer = lexers.Get(lang)
 	}
+	if lexer == nil {
+		lexer = lexers.Analyse(text)
+	}
+	if lexer == nil {
+		lexer = lexers.Fallback
+	}
+	return h.highlight(lexer, text, decorate)
+}
+
+// matchLexer picks a lexer from a filename, falling back to what the text looks
+// like and then to plain text.
+func matchLexer(filename, text string) chroma.Lexer {
 	lexer := lexers.Match(filename)
 	if lexer == nil {
 		lexer = lexers.Match(filepath.Base(filename))
@@ -96,6 +118,14 @@ func (h *Highlighter) HighlightCode(filename, text string, decorate func(lipglos
 	}
 	if lexer == nil {
 		lexer = lexers.Fallback
+	}
+	return lexer
+}
+
+func (h *Highlighter) highlight(lexer chroma.Lexer, text string, decorate func(lipgloss.Style) lipgloss.Style) []string {
+	text = strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if text == "" {
+		return []string{""}
 	}
 	iterator, err := chroma.Coalesce(lexer).Tokenise(nil, text)
 	if err != nil {

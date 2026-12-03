@@ -47,6 +47,42 @@ func TestEveryModeTellsTheModelToReadTheProjectsOwnManual(t *testing.T) {
 	}
 }
 
+// TestAGreetingIsNotATask pins the rule that keeps a greeting from becoming a
+// filesystem tour. The act instruction used to open with "1. EXPLORE: use
+// list_dir and glob", which is an order to look at the project before knowing
+// what was asked — and the reported behaviour was exactly that: "привет, как
+// дела" answered with a directory listing.
+//
+// A rule about the *message* is the only version of this that can work. The
+// workflow cannot be removed — a coding agent that does not explore is useless —
+// so the instruction has to say which messages the workflow is for.
+func TestAGreetingIsNotATask(t *testing.T) {
+	act := instructionFor(ModeAct)
+	for _, want := range []string{
+		"conversation",                        // the case is named
+		"no tool",                             // and the answer is "none"
+		"for a request that touches the code", // the workflow is conditional
+	} {
+		if !strings.Contains(act, want) {
+			t.Errorf("the act instruction lost %q, so nothing tells the model a greeting needs no tool:\n%s", want, act)
+		}
+	}
+	if !strings.Contains(instructionFor(ModePlan), "not a request to investigate") {
+		t.Error("plan mode does not say that a greeting is not something to investigate")
+	}
+	if !strings.Contains(instructionFor(ModeYolo), "turning every message into work") {
+		t.Error("yolo mode does not say that working without asking is not the same as working always")
+	}
+	// project_map is the call that made the greeting most expensive: the briefing
+	// asked for it "at the start", which every turn satisfies.
+	if strings.Contains(projectBriefing, "once at the start") {
+		t.Error("the briefing still asks for project_map at the start of every turn")
+	}
+	if !strings.Contains(projectBriefing, "not before a greeting") {
+		t.Error("the briefing does not exclude a greeting from the project map")
+	}
+}
+
 // A sub-agent starts from nothing — its own throwaway session, no memory of the
 // parent's reading — so a delegation into a project with its own conventions
 // would report findings in terms the parent then has to translate.

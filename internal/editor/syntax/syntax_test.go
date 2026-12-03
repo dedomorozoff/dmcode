@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -35,6 +36,32 @@ func TestHighlightCodeRows(t *testing.T) {
 	}
 }
 
+// TestHighlightLangUsesTheTag: a Markdown fence names a language, not a file,
+// and the tag has to reach the lexer. A Go keyword and an identifier must not
+// come back in the same colour — that is the whole difference from the plain
+// code path.
+func TestHighlightLangUsesTheTag(t *testing.T) {
+	h := New("monokai")
+	rows := h.HighlightLang("go", "func main() {}", nil)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(rows))
+	}
+	if got := strings.TrimSpace(stripCode(rows[0])); got != "func main() {}" {
+		t.Fatalf("the text changed: %q", got)
+	}
+	if n := distinctSGR(rows[0]); n < 2 {
+		t.Fatalf("the Go row carries %d colours, want a keyword and an identifier", n)
+	}
+}
+
+func TestHighlightLangUnknownTagFallsBack(t *testing.T) {
+	h := New("monokai")
+	rows := h.HighlightLang("nosuchlang", "some plain text", nil)
+	if len(rows) != 1 || strings.TrimSpace(stripCode(rows[0])) != "some plain text" {
+		t.Fatalf("an unknown tag lost the text: %q", rows)
+	}
+}
+
 func TestHighlightCodeDecorate(t *testing.T) {
 	h := New("monokai")
 	decorated := h.HighlightCode("main.go", "func f() {}\n", func(base lipgloss.Style) lipgloss.Style {
@@ -51,6 +78,21 @@ func TestHighlightCodeDecorate(t *testing.T) {
 
 func stripCode(s string) string {
 	return ansi.Strip(s)
+}
+
+// sgr matches a terminal colour/weight sequence. Resets are not colours, so a
+// plain row counts zero and a highlighted one counts the token colours it uses.
+var sgr = regexp.MustCompile("\x1b\\[([0-9;]*)m")
+
+func distinctSGR(s string) int {
+	seen := map[string]bool{}
+	for _, m := range sgr.FindAllStringSubmatch(s, -1) {
+		if m[1] == "" || m[1] == "0" {
+			continue
+		}
+		seen[m[1]] = true
+	}
+	return len(seen)
 }
 
 func TestHighlightBufferFallback(t *testing.T) {

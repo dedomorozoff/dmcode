@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"google.golang.org/adk/v2/tool"
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
@@ -113,15 +112,6 @@ func toolNamesOf(ts []tool.Tool) []string {
 	}
 	return out
 }
-
-var (
-	styleBadgeAct  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(cSuccess).Padding(0, 1)
-	styleBadgePlan = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(cTool).Padding(0, 1)
-	// Yolo gets the warning colour rather than a third success tone: it is the
-	// one mode where the agent will not come back and ask, and the badge is the
-	// only thing on screen that says so while a turn is already running.
-	styleBadgeYolo = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(cErr).Padding(0, 1)
-)
 
 // modeBadge renders the current mode for the status bar. It is deliberately
 // loud: a mode the user cannot see is a mode they cannot trust, and "the agent

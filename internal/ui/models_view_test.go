@@ -230,8 +230,10 @@ func TestFreeRowsAreToldApartWithoutAGlyphOfTheirOwn(t *testing.T) {
 		t.Errorf("the header does not count the free models:\n%s", box)
 	}
 
-	// styleHint paints its foreground, so the dim SGR is the mark.
-	const dim = "\x1b[90m"
+	// styleHint paints its foreground, so its own SGR is the mark. Asking the
+	// style rather than naming a code keeps the test about "this row is dimmed"
+	// instead of about which pigment the palette happens to use this month.
+	dim := sgrPrefix(styleHint.Render("x"))
 	freeRow, paidRow := "", ""
 	for _, l := range strings.Split(box, "\n") {
 		switch {

@@ -230,7 +230,7 @@ func TestEveryCommandThatWorksIsOffered(t *testing.T) {
 		"debug", "new", "todo", "rewind", "resume", "sessions", "cd", "image",
 		"mode", "proxy", "setup", "models", "history", "mouse", "sidebar",
 		"clear", "copy", "help", "quit", "editor", "lang", "tools", "unimage",
-		"changes",
+		"changes", "export",
 	} {
 		if !offered[name] {
 			t.Errorf("/%s works but is not offered", name)

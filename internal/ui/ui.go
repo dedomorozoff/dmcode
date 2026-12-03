@@ -62,6 +62,11 @@ const (
 	// kindImage is the preview of a picture the user attached. It is appended
 	// last because the values are iota and tests compare them by number.
 	kindImage
+	// kindKeys is the first screen's hint of shortcuts. It is its own kind rather
+	// than a kindSys line because it is laid out as a table of keys and meanings
+	// (keyRows), not as a sentence: a paragraph of dim text under the banner is
+	// the dullest block the first screen had.
+	kindKeys
 )
 
 type line struct {
@@ -92,60 +97,15 @@ func kindName(k lineKind) string {
 		return "logo"
 	case kindImage:
 		return "image"
+	case kindKeys:
+		return "keys"
 	}
 	return "?"
 }
 
-var (
-	cUser    = lipgloss.Color("12")
-	cAgent   = lipgloss.Color("15")
-	cTool    = lipgloss.Color("6")
-	cDim     = lipgloss.Color("8")
-	cErr     = lipgloss.Color("9")
-	cAccent  = lipgloss.Color("5")
-	cBorder  = lipgloss.Color("240")
-	cSuccess = lipgloss.Color("10")
-	cWarning = lipgloss.Color("11")
-	cBgBar   = lipgloss.Color("236")
-	cFgBar   = lipgloss.Color("253")
-	// The diff block's row backgrounds, matched to the editor's own diff
-	// palette: a dim green or red wash under the syntax colours reads as
-	// "this changed" without drowning the code out.
-	cDiffAddBg = lipgloss.Color("22")
-	cDiffDelBg = lipgloss.Color("52")
-
-	styleUser    = lipgloss.NewStyle().Bold(true).Foreground(cUser)
-	styleAgent   = lipgloss.NewStyle().Foreground(cAgent)
-	styleTool    = lipgloss.NewStyle().Foreground(cTool)
-	styleToolRes = lipgloss.NewStyle().Foreground(cDim)
-	styleSys     = lipgloss.NewStyle().Foreground(cDim).Italic(true)
-	styleErr     = lipgloss.NewStyle().Bold(true).Foreground(cErr)
-	styleHeader  = lipgloss.NewStyle().Bold(true).Foreground(cAccent)
-	styleHint    = lipgloss.NewStyle().Foreground(cDim)
-	styleSuggest = lipgloss.NewStyle().Bold(true).Foreground(cTool)
-	// The change tally. Additions and removals are coloured apart because a
-	// signed count read at a glance is the whole point of showing them, and
-	// "+12 -3" in one colour is just a number pair.
-	styleAdd = lipgloss.NewStyle().Foreground(cSuccess)
-	styleDel = lipgloss.NewStyle().Foreground(cErr)
-
-	styleBadgeReady = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(cSuccess).Padding(0, 1)
-	styleBadgeBusy  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(cWarning).Padding(0, 1)
-	styleBadgeStop  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(cErr).Padding(0, 1)
-
-	styleStatusBar = lipgloss.NewStyle().Background(cBgBar).Foreground(cFgBar).Padding(0, 1)
-
-	boxBorder = lipgloss.NormalBorder()
-
-	// The sidebar carries a one-column left margin so its border never touches
-	// the chat panel's; without it the two boxes read as one ragged block.
-	styleSidebar      = lipgloss.NewStyle().Border(boxBorder, true).BorderForeground(cBorder).Padding(0, 1).MarginLeft(sidebarGap)
-	styleSidebarLabel = lipgloss.NewStyle().Bold(true).Foreground(cTool)
-	styleSidebarValue = lipgloss.NewStyle().Foreground(cAgent)
-
-	stylePanel  = lipgloss.NewStyle().Border(boxBorder, true).BorderForeground(cBorder)
-	styleTopBar = lipgloss.NewStyle().Border(boxBorder, false, false, true, false).BorderForeground(cBorder).Padding(0, 1)
-)
+// The palette and every chrome style live in theme.go, in one place, so a role
+// cannot drift into two shades in two files. The row roles are named there as
+// well: a reply is cAgent, a tool call is cTool, a failure is cErr.
 
 // Frame geometry. lipgloss treats a style's Width/Height as the *total* block
 // size with borders already included, so every number here is an outer
@@ -1338,6 +1298,12 @@ func (m *uiModel) builtinCommands() []command {
 			m.showRecentPrompts()
 			return nil
 		}},
+		{name: "export", takesArg: true, desc: i18n.T("save the conversation as Markdown (/export <file.md>)"), run: func(m *uiModel) tea.Cmd {
+			// Bare /export is a usage line rather than a file with a guessed
+			// name: an export that appears somewhere nobody named is a file
+			// nobody finds, and takesArg keeps the list from running it.
+			return m.exportCmd("")
+		}},
 		{name: "lang", desc: i18n.T("interface language"), run: func(m *uiModel) tea.Cmd {
 			return m.openLangPicker()
 		}},
@@ -1351,7 +1317,7 @@ func (m *uiModel) builtinCommands() []command {
 				line{kindSys, fmt.Sprintf(i18n.T("click a change or a path:line in the transcript, or %s, to open the file at that line"), jumpKey.Help().Key)},
 				line{kindSys, i18n.T("proxy: /proxy opens a dialog · /proxy <url> sets it directly · /proxy off stops it")},
 				line{kindSys, i18n.T("image: /image <path> attaches a picture · a dropped path is taken from the prompt · ctrl+v pastes one from the clipboard · /unimage drops the last")},
-				line{kindSys, "/setup, /models, /model <id>, /history, /copy, /sidebar, /lang, /new [name], /sessions, /rewind, /compact, /skills, /clear, /quit"})
+				line{kindSys, "/setup, /models, /model <id>, /history, /copy, /sidebar, /lang, /new [name], /sessions, /rewind, /compact, /skills, /export <file.md>, /clear, /quit"})
 			m.historyDirty = true
 			return nil
 		}},
@@ -1401,26 +1367,25 @@ func (m *uiModel) builtinCommands() []command {
 	}
 }
 
-const logo = `  ███████╗ ███╗   ███╗ ██████╗ ██████╗ ███████╗ ██████╗
-  ██╔═══██║████╗ ████║██╔════╝██╔═══██╗██╔═══██╗██╔═══╝
-  ██║   ██║██╔████╔██║██║     ██║   ██║██║   ██║█████╗
-  ██║   ██║██║╚██╔╝██║██║     ██║   ██║██║   ██║██╔══╝
-  ███████╔╝██║ ╚═╝ ██║╚██████╗╚██████╔╝███████╔╝██████╗
-  ╚═════╝  ╚═╝     ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝`
+const logo = `  ██████╗  ███╗   ███╗  ██████╗   ██████╗  ██████╗  ███████╗
+  ██╔══██╗ ████╗ ████║ ██╔════╝  ██╔═══██╗ ██╔══██╗ ██╔════╝
+  ██║  ██║ ██╔████╔██║ ██║       ██║   ██║ ██║  ██║ █████╗
+  ██║  ██║ ██║╚██╔╝██║ ██║       ██║   ██║ ██║  ██║ ██╔══╝
+  ██████╔╝ ██║ ╚═╝ ██║ ╚██████╗  ╚██████╔╝ ██████╔╝ ███████╗
+  ╚═════╝  ╚═╝     ╚═╝  ╚═════╝   ╚═════╝  ╚═════╝  ╚══════╝`
 
-var styleLogo = lipgloss.NewStyle().Foreground(lipgloss.Color("13")).Bold(true)
-
-// styleVersion is the version line under the brand: the brand's own color
-// without the weight, so it reads as a caption under the name, not as a
-// second name.
-var styleVersion = lipgloss.NewStyle().Foreground(lipgloss.Color("13"))
-
-// miniLogo is the startup art redrawn for the sidebar: the full art is 55
+// miniLogo is the startup art redrawn for the sidebar: the full art is 58
 // columns and folds into mush at half size — the outlines fill in and the
 // letters merge — so the panel carries its own small rendition in the same
 // solid-block style. Only ▀▄█ are used: the one-cell width of these three is
 // the one thing every terminal agrees on, and a logo whose width depends on
 // the terminal is not a logo.
+//
+// The rows are not all the same width, and that is not a defect to be measured
+// away: a missing trailing stroke is the shadow that the glyph beside it
+// supplies. What has to line up is the vertical strokes, and that is a thing
+// the eye checks on the terminal — a test can only count cells, and counting
+// them is what once "fixed" this art into a heavier, worse one.
 const miniLogo = `█▀█ ▄▄ ▄▄ ▄▄▄ ▄▄▄ ▄▄█ ▄▄▄
 █ ▐ █ █ █ █   █ █ █ █ █▄
 █▄█ █ █ █ █▄▄ █▄█ █▄█ █▄▄`
@@ -1440,6 +1405,17 @@ func InitialModel(r *runner.Runner, svc session.Service, p config.Provider, tool
 	ti := textinput.New()
 	ti.Prompt = "› "
 	ti.Placeholder = i18n.T("describe the task… (/help for commands, esc to cancel)")
+	// The prompt marker is the one glyph inside the accented input frame, so it
+	// wears the frame's colour rather than the terminal's default grey. The
+	// placeholder and the suggestions take the dim role; the text the user types
+	// stays the terminal's own foreground, like the reply it will become.
+	st := ti.Styles()
+	st.Focused.Prompt = lipgloss.NewStyle().Bold(true).Foreground(cAccent)
+	st.Focused.Placeholder = styleHint
+	st.Focused.Suggestion = styleHint
+	st.Blurred = st.Focused
+	st.Cursor.Color = cAccent
+	ti.SetStyles(st)
 	ti.Focus()
 	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))
 	vp := viewport.New(viewport.WithHeight(10))
@@ -1507,7 +1483,7 @@ func (m *uiModel) printWelcome() {
 		line{kindSys, ""},
 		line{kindLogo, logo},
 		line{kindSys, ""},
-		line{kindSys, i18n.T("ctrl+e editor · ctrl+p commands · ctrl+b panel · ctrl+y copy · ctrl+q quit · up/down history · esc stop")},
+		line{kindKeys, i18n.T("ctrl+e editor · ctrl+p commands · ctrl+b panel · ctrl+y copy · ctrl+q quit · up/down history · esc stop")},
 		line{kindSys, ""})
 }
 
@@ -2140,7 +2116,7 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					line{kindSys, i18n.T("ctrl+e — the editor; inside it F1 — editor keys, ctrl+e or ctrl+q — back here")},
 					line{kindSys, i18n.T("proxy: /proxy opens a dialog · /proxy <url> sets it directly · /proxy off stops it")},
 					line{kindSys, i18n.T("image: /image <path> attaches a picture · a dropped path is taken from the prompt · ctrl+v pastes one from the clipboard · /unimage drops the last")},
-					line{kindSys, "/setup, /models, /model <id>, /history, /copy, /editor, /sidebar, /mode, /cd <path>, /new [name], /sessions, /resume <id>, /rewind, /compact, /skills, /agents, /quit"})
+					line{kindSys, "/setup, /models, /model <id>, /history, /copy, /editor, /sidebar, /mode, /cd <path>, /new [name], /sessions, /resume <id>, /rewind, /compact, /skills, /agents, /export <file.md>, /quit"})
 				m.historyDirty = true
 				m.followVP()
 				return m, nil
@@ -2294,6 +2270,14 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, m.changeDir(strings.TrimSpace(arg))
 			}
+			if arg, ok := strings.CutPrefix(text, "/export"); ok {
+				// " /export x" is the command; "/exporter" is a prompt like any
+				// other, which is the same trap /debug had.
+				if arg != "" && !strings.HasPrefix(arg, " ") {
+					return m, nil
+				}
+				return m, m.exportCmd(arg)
+			}
 			if arg, ok := strings.CutPrefix(text, "/image"); ok {
 				// An attach does not start a turn, so this one is allowed while
 				// busy: a user who has just been shown a failure mid-turn is
@@ -2446,7 +2430,7 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.historyDirty = true
 	case toolResMsg:
 		m.statusText = i18n.T("returned: ") + msg.name
-		// Stored raw: renderHistory owns the "⎟" gutter and the wrapping, so
+		// Stored raw: renderHistory owns the "│" gutter and the wrapping, so
 		// pre-wrapping here would both double the prefix and measure against a
 		// width that ignores it.
 		m.history = append(m.history, line{kindToolRes, msg.output})
@@ -2518,6 +2502,21 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case subAgentMsg:
 		m.handleSubAgent(msg.ev)
 	case retryMsg:
+		// A shrink is not a wait: the endpoint refused the request for being too
+		// large, and the resend is the same question with fewer tools. Printing
+		// "attempt 1/1 in 0ms" for it would describe a backoff that never
+		// happened.
+		if s := msg.ev.Shrink; s != nil {
+			note := fmt.Sprintf(i18n.T("endpoint caps a request at %d characters — sending %d of %d tools"),
+				s.Cap, s.Kept, s.Total)
+			if s.Trimmed > 0 {
+				note += fmt.Sprintf(i18n.T(", %d earlier messages dropped"), s.Trimmed)
+			}
+			m.statusText = note
+			m.history = append(m.history, line{kindSys, "↻ " + note})
+			m.historyDirty = true
+			break
+		}
 		// The wait is announced rather than swallowed: a silent pause after an
 		// error reads as a hang, and a user who cannot tell a retry from a
 		// freeze stops trusting the spinner.
@@ -2608,6 +2607,8 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the worktree all session — and it is asked for rather than read inline
 		// because that walk is disk I/O on the frame path.
 		extra = tea.Batch(extra, m.gitStatusCmd())
+	case exportDoneMsg:
+		m.exportDone(msg)
 	case compactDoneMsg:
 		m.busy = false
 		m.cancelTurn = nil
@@ -4908,9 +4909,12 @@ func (m *uiModel) sidebarView(height int) string {
 		// The art leads, at half the size it wears at startup: the same
 		// letterforms folded into quadrant glyphs. With the panel open the
 		// header is hidden — the sidebar is where the session facts live — so
-		// the panel is also where the brand belongs.
-		for _, l := range strings.Split(miniLogo, "\n") {
-			row(styleLogo, l)
+		// the panel is also where the brand belongs. The rows walk the brand's
+		// own ramp, so the panel and the startup banner are recognisably the
+		// same name and not two logos that happen to share letters.
+		rows := strings.Split(miniLogo, "\n")
+		for i, l := range rows {
+			row(logoStyle(i, len(rows)), l)
 		}
 		// The build version right under the name, in the brand's color without
 		// the weight: a caption, not a second name. "dev" is shown as it is —
@@ -5034,7 +5038,7 @@ func (m *uiModel) sidebarView(height int) string {
 
 		if m.lastTool != "" {
 			row(styleSidebarLabel, i18n.T("LAST TOOL"))
-			value(styleTool, " ⏺ ", m.lastTool)
+			value(styleTool, " ● ", m.lastTool)
 			blank()
 		}
 
@@ -5241,7 +5245,8 @@ func (m *uiModel) headerView() string {
 	id := truncate(m.sessionID, max(avail-ansi.StringWidth(sep)-ansi.StringWidth(model), 4))
 
 	return styleTopBar.Width(width).Render(
-		styleHeader.Render(name) + styleHint.Render(sep+model+sep+id))
+		styleHeader.Render(name) + styleHint.Render(sep) +
+			styleAgent.Render(model) + styleHint.Render(sep+id))
 }
 
 func (m *uiModel) filteredCommands() []command {

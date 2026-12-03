@@ -338,6 +338,16 @@ var catalog = map[Lang]map[string]string{
 		"could not restore a file: ":                                   "не удалось восстановить файл: ",
 		"changed by a shell command and not restored: ":                "изменено шелл-командой и не восстановлено: ",
 
+		// Export.
+		"save the conversation as Markdown (/export <file.md>)": "сохранить разговор в Markdown (/export <файл.md>)",
+		"save the conversation as Markdown":                     "сохранить разговор в Markdown",
+		"wait for the turn to finish before exporting":          "дождитесь конца хода, потом экспорт",
+		"usage: /export <file.md>":                              "usage: /export <файл.md>",
+		"could not export: ":                                    "не удалось экспортировать: ",
+		"the export must stay inside the workspace":             "экспорт должен оставаться внутри воркспейса",
+		"exported to ":                                          "экспортировано в ",
+		"exported %d turns to %s":                               "экспортировано %d ходов в %s",
+
 		// Sessions.
 		"start a new session, the old one is kept (ctrl+n)":        "начать новую сессию, старая сохраняется (ctrl+n)",
 		"clear the screen (ctrl+l)":                                "очистить экран (ctrl+l)",
@@ -378,6 +388,8 @@ var catalog = map[Lang]map[string]string{
 		"retrying in %s — %s": "повтор через %s — %s",
 		"attempt":             "попытка",
 		"in":                  "через",
+		"endpoint caps a request at %d characters — sending %d of %d tools": "эндпоинт ограничивает запрос %d символами — отправляю %d из %d инструментов",
+		", %d earlier messages dropped":                                     ", отброшено %d прежних сообщений",
 
 		// Plan (todo).
 		"show the current plan": "показать текущий план",

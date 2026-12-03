@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/dedomorozoff/dmcode/internal/editor/syntax"
 )
 
 // plainText strips the styling so a test can assert on what the user reads
@@ -252,4 +255,79 @@ func TestMarkdownTableIsNotFakedByProsePipes(t *testing.T) {
 	if !strings.Contains(got, "pipe | character") {
 		t.Errorf("prose containing a pipe was mangled into a table: %q", got)
 	}
+}
+
+// TestAFencedBlockIsHighlightedByItsLanguage is the feature: a fence that names
+// a language is coloured by that language's lexer instead of one flat colour.
+// The text must survive untouched — highlighting paints, it does not rewrite.
+func TestAFencedBlockIsHighlightedByItsLanguage(t *testing.T) {
+	src := "```go\nfunc main() {\n\treturn\n}\n```"
+	lit := renderMarkdownWith(src, 60, styleAgent, syntax.New(""))
+	flat := renderMarkdown(src, 60, styleAgent)
+
+	if got, want := plainText(strings.Join(lit, "\n")), plainText(strings.Join(flat, "\n")); got != want {
+		t.Fatalf("highlighting changed the code text:\n got %q\nwant %q", got, want)
+	}
+	if n := distinctSGR(strings.Join(lit, "\n")); n < 2 {
+		t.Errorf("the Go block carries %d colours, want at least a keyword and an identifier", n)
+	}
+	if n := distinctSGR(strings.Join(flat, "\n")); n > 1 {
+		t.Errorf("the unhighlighted block carries %d colours, want one", n)
+	}
+}
+
+// TestFenceLanguageIsTheFirstWord: an info string may carry more than the
+// language, and only the first word is the tag.
+func TestFenceLanguageIsTheFirstWord(t *testing.T) {
+	for _, tc := range []struct{ line, want string }{
+		{"```go", "go"},
+		{"``` go", "go"},
+		{"```go title=main.go", "go"},
+		{"~~~python", "python"},
+		{"```", ""},
+	} {
+		got, ok := fence(tc.line)
+		if !ok || got != tc.want {
+			t.Errorf("fence(%q) = (%q, %v), want (%q, true)", tc.line, got, ok, tc.want)
+		}
+	}
+}
+
+// TestAnUnknownFenceLanguageStillRendersItsCode: a tag nobody has a lexer for
+// must degrade to plain code, not to a blank block or a lost reply.
+func TestAnUnknownFenceLanguageStillRendersItsCode(t *testing.T) {
+	src := "```nosuchlang\nhello world\n```"
+	rows := renderMarkdownWith(src, 40, styleAgent, syntax.New(""))
+	got := plainText(strings.Join(rows, "\n"))
+	if !strings.Contains(got, "hello world") {
+		t.Fatalf("an unknown language lost the code: %q", got)
+	}
+	if strings.Contains(got, "```") {
+		t.Errorf("the fence marker leaked into the output: %q", got)
+	}
+}
+
+// TestAnUntaggedFenceKeepsTheSingleCodeStyle: a plain fence has no language to
+// colour by, and guessing one would restyle a block the author left plain.
+func TestAnUntaggedFenceKeepsTheSingleCodeStyle(t *testing.T) {
+	src := "```\nfunc main() {}\n```"
+	rows := renderMarkdownWith(src, 60, styleAgent, syntax.New(""))
+	if n := distinctSGR(strings.Join(rows, "\n")); n > 1 {
+		t.Errorf("an untagged fence carries %d colours, want one", n)
+	}
+}
+
+// sgr matches a terminal colour/weight sequence so a test can count how many
+// distinct ones a row uses. Resets are not colours.
+var sgr = regexp.MustCompile("\x1b\\[([0-9;]*)m")
+
+func distinctSGR(s string) int {
+	seen := map[string]bool{}
+	for _, m := range sgr.FindAllStringSubmatch(s, -1) {
+		if m[1] == "" || m[1] == "0" {
+			continue
+		}
+		seen[m[1]] = true
+	}
+	return len(seen)
 }

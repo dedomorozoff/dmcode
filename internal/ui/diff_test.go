@@ -28,12 +28,19 @@ func TestDiffRowsColourAndIndent(t *testing.T) {
 	}
 	// A language chroma knows routes the row through the highlighted path:
 	// the gutter is dim, the marker carries its own colour and the code the
-	// theme's, over the removal's dim red background.
-	if !strings.Contains(got.rows[1], "48;5;52") {
+	// theme's, over a background that says which side of the diff it is on.
+	// The test asks for "a background, and a different one from the other
+	// side" rather than for the exact escape: the palette owns the pigment,
+	// and a test that pins the code fails every time the theme is tuned.
+	delBg, addBg := backgroundSGR(got.rows[1]), backgroundSGR(got.rows[2])
+	if delBg == "" {
 		t.Fatalf("the removed row carries no removal background: %q", got.rows[1])
 	}
-	if !strings.Contains(got.rows[2], "48;5;22") {
+	if addBg == "" {
 		t.Fatalf("the added row carries no addition background: %q", got.rows[2])
+	}
+	if delBg == addBg {
+		t.Fatalf("both sides of the diff wear the same background %q", delBg)
 	}
 }
 

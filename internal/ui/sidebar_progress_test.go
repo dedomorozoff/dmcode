@@ -112,9 +112,14 @@ func TestTheSidebarDoesNotListTheTools(t *testing.T) {
 	}
 }
 
-// The sidebar's brand is the startup art at half size, and half size must
-// actually fit the panel it lives in.
-func TestMiniLogoFitsTheSidebar(t *testing.T) {
+// TestTheMiniLogoFitsTheSidebar is the only thing a test can honestly say about
+// the sidebar art: it fits. It used to also assert that its three rows were the
+// same width, on the theory that a sheared grid reads as a different word — and
+// that assertion "fixed" a hand-drawn logo into a heavier one that the user
+// rejected on sight. Counting cells is not reading a wordmark: the rows differ
+// by the strokes the neighbouring glyph supplies, and whether the verticals line
+// up is an eye's question, not a width's.
+func TestTheMiniLogoFitsTheSidebar(t *testing.T) {
 	lines := strings.Split(miniLogo, "\n")
 	if len(lines) != 3 {
 		t.Fatalf("mini logo has %d rows, want 3", len(lines))

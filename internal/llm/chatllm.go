@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
@@ -427,6 +428,20 @@ type chatModel struct {
 	// the tool call starts, which on a capped endpoint truncates the call's
 	// arguments mid-JSON; "low" keeps that channel short.
 	reasoningEffort string
+	// onRetry reports a request about to be sent again. It is the same callback
+	// the failover pool uses for its own retries, so a shrink rides the note the
+	// transcript already knows how to draw. Nil is a silent shrink, which is
+	// what a headless run gets.
+	onRetry func(RetryEvent)
+	// cap is the character cap this endpoint stated in a 413, learned once and
+	// applied to every later request. Zero means nothing has been learned.
+	cap atomic.Int64
+	// told records that the user has been told about the cap, so a shrunk turn
+	// announces itself once rather than on every request.
+	told atomic.Bool
+	// lastSize is the marshalled body size of the request in flight, read only
+	// to make the 413 message say what was sent.
+	lastSize atomic.Int64
 }
 
 func NewChatModel(BaseURL, APIKey, name string) *chatModel {
@@ -504,6 +519,7 @@ func (m *chatModel) doRequest(ctx context.Context, body chatRequest) (*http.Resp
 	if err != nil {
 		return nil, fmt.Errorf("dmcode: не удалось собрать тело запроса: %w", err)
 	}
+	m.lastSize.Store(int64(len(buf)))
 	url := m.BaseURL + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(buf))
 	if err != nil {
@@ -697,6 +713,15 @@ func httpError(op string, resp *http.Response) error {
 			status: resp.StatusCode,
 			reason: failHTTP,
 		}
+		// A 413 that names a character cap is a property of this host, not of
+		// the model: the same conversation may fit another endpoint, and the
+		// request can be shrunk to fit this one. Typed apart here, while the
+		// body is in hand, so the retry below has a number to fit against.
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			if cap := payloadCap(msg); cap > 0 {
+				return &PayloadTooLargeError{providerError: *base, Cap: cap}
+			}
+		}
 		// A body that says the request outgrew the context window is typed
 		// apart here, while the body is in hand: the diagnosis is in what the
 		// server said, not in the status, and the restart a local model can
@@ -838,7 +863,7 @@ func (m *chatModel) generateStream(ctx context.Context, body chatRequest) iter.S
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			yield(nil, httpError(m.BaseURL, resp))
+			yield(nil, m.annotate(httpError(m.BaseURL, resp)))
 			return
 		}
 
@@ -957,8 +982,82 @@ func (m *chatModel) GenerateContent(ctx context.Context, req *model.LLMRequest, 
 	if stream {
 		call = m.generateStream
 	}
-	return withReAsk(ctx, body, call)
+	// withPayloadFit sits inside withReAsk so the truncation re-ask is fitted
+	// too: a second attempt at the full tool set would hit the same cap, and
+	// the cap is known by then.
+	return withReAsk(ctx, body, m.withPayloadFit(call))
 }
+
+// annotate fills the size into a 413 that was typed while the body was still in
+// hand in httpError, which does not see the marshalled request.
+func (m *chatModel) annotate(err error) error {
+	var tooBig *PayloadTooLargeError
+	if errors.As(err, &tooBig) && tooBig.Size == 0 {
+		tooBig.Size = int(m.lastSize.Load())
+	}
+	return err
+}
+
+// withPayloadFit resends a request that a host rejected with a character cap,
+// once, with the request shrunk to fit it.
+//
+// The cap is remembered on the model, so every later turn is fitted before the
+// first attempt and pays no second round trip. The announcement is made once:
+// a turn that quietly lost twenty-two tools and one that says so are different
+// products, but repeating it on every request would be noise.
+//
+// Only one retry is made. If the smallest request dmcode can build still does
+// not fit — a single tool result can be larger than the whole cap — the typed
+// 413 is reported with the figure in it, because that is the part the user can
+// act on.
+func (m *chatModel) withPayloadFit(call chatCall) chatCall {
+	return func(ctx context.Context, body chatRequest) iter.Seq2[*model.LLMResponse, error] {
+		return func(yield func(*model.LLMResponse, error) bool) {
+			if cap := m.cap.Load(); cap > 0 {
+				body = fitPayload(body, int(cap)).body
+			}
+			for resp, err := range call(ctx, body) {
+				if err != nil {
+					var tooBig *PayloadTooLargeError
+					if errors.As(err, &tooBig) && tooBig.Cap > 0 && ctx.Err() == nil {
+						fit := fitPayload(body, tooBig.Cap)
+						if fit.ok && (len(fit.dropped) > 0 || fit.trimmed > 0) {
+							m.cap.Store(int64(tooBig.Cap))
+							if !m.told.Swap(true) && m.onRetry != nil {
+								m.onRetry(RetryEvent{
+									Shrink: &Shrink{
+										Cap:     tooBig.Cap,
+										Kept:    fit.kept,
+										Total:   fit.total,
+										Dropped: fit.dropped,
+										Trimmed: fit.trimmed,
+									},
+									Provider: config.Provider{BaseURL: m.BaseURL, Model: m.name},
+								})
+							}
+							for r2, e2 := range call(ctx, fit.body) {
+								if !yield(r2, e2) {
+									return
+								}
+							}
+							return
+						}
+					}
+				}
+				if !yield(resp, err) {
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+// setRetryNotifier lets the failover pool route a shrink through the same note
+// a retry uses. A bare chat model (no pool) keeps it nil and shrinks silently.
+func (m *chatModel) setRetryNotifier(fn func(RetryEvent)) { m.onRetry = fn }
 
 func (m *chatModel) generate(ctx context.Context, body chatRequest) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
@@ -969,7 +1068,7 @@ func (m *chatModel) generate(ctx context.Context, body chatRequest) iter.Seq2[*m
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			yield(nil, httpError(m.BaseURL, resp))
+			yield(nil, m.annotate(httpError(m.BaseURL, resp)))
 			return
 		}
 		var parsed chatResponse

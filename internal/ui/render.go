@@ -52,23 +52,50 @@ type transcriptRow struct {
 	// diffRows before wrapping, so they ride through unstyled, but the block
 	// keeps the transcript's left margin like the tool result it belongs to.
 	diff bool
-	// syn is the highlighter the diff block colours its code rows with. The
-	// row style fills it in; nil means the plain, unhighlighted path.
+	// syn is the highlighter a change block or a reply's fenced code colours
+	// its rows with. The row style fills it in; nil means the plain,
+	// unhighlighted path.
 	syn *syntax.Highlighter
+	// ramp is a colour per row, for art whose rows are meant to be read as one
+	// gradient (the logo). It is applied in renderHistory rather than here, so
+	// rowRows keeps returning the plain art that its width tests compare.
+	ramp []lipgloss.Style
 	// captionLast marks a block whose final row is a caption rather than part of
 	// the picture, so a block too wide to draw can fall back to that row instead of
 	// disappearing. The logo has no such row and so keeps being dropped whole.
 	captionLast bool
+	// keys marks the one-line hint of shortcuts the first screen carries: it is
+	// laid out as a key map when the panel is wide enough for two columns, and
+	// wrapped as prose when it is not. See keyRows.
+	keys bool
 }
 
 func (m *uiModel) rowStyle(kind lineKind) transcriptRow {
 	switch kind {
 	case kindUser:
-		return transcriptRow{style: styleUser, first: "› ", rest: "  "}
+		// The prompt is the one block in the transcript that is the user's own
+		// voice, and a bar down its left edge is what makes a turn boundary
+		// findable from a distance. The bar runs down every row of it rather than
+		// only the first: a wrapped prompt is one paragraph, and a marker on the
+		// first row alone leaves the rest looking like something the agent said.
+		//
+		// It replaces the "› " marker rather than joining it. Two marks in front
+		// of one line is decoration; the bar already says "this is the prompt",
+		// and the colour says whose it is.
+		return transcriptRow{style: styleUser, first: promptBar + " ", rest: promptBar + " "}
 	case kindTool:
-		return transcriptRow{style: styleTool, first: "⏺ ", rest: "  "}
+		// The marker is ● rather than ⏺, and the result's gutter is │ rather than
+		// ⎟, because those two are the plausible-looking ones that are *missing*
+		// from the fonts people actually run: Cascadia Mono and Consolas both
+		// answer U+23FA and U+239F with the .notdef box, so on a machine whose
+		// terminal does not fall back to a symbol font every tool line opened
+		// with a tofu box. ● and │ are in both, at the same one-cell width.
+		return transcriptRow{style: styleTool, first: "● ", rest: "  "}
 	case kindToolRes:
-		return transcriptRow{style: styleToolRes, first: "  ⎟ ", rest: "    "}
+		// A rule down the whole block, not just its first row: the result is one
+		// piece of output whatever it wrapped into, and a bar that stops after
+		// the first line reads as a mistake rather than as a gutter.
+		return transcriptRow{style: styleToolRes, first: "  │ ", rest: "  │ "}
 	case kindDiff:
 		// The diff colours its own rows: the styles are applied per row by
 		// diffRows in rowRows, so the block rides through as prestyled — but it
@@ -76,13 +103,19 @@ func (m *uiModel) rowStyle(kind lineKind) transcriptRow {
 		// tool result it belongs to.
 		return transcriptRow{style: lipgloss.NewStyle(), first: "    ", rest: "    ", prestyled: true, diff: true, syn: m.diffHighlighter()}
 	case kindAgent:
-		return transcriptRow{style: styleAgent, markdown: true}
+		return transcriptRow{style: styleAgent, markdown: true, syn: m.diffHighlighter()}
 	case kindSys:
 		return transcriptRow{style: styleSys}
 	case kindErr:
 		return transcriptRow{style: styleErr}
 	case kindLogo:
-		return transcriptRow{style: styleLogo, verbatim: true}
+		return transcriptRow{verbatim: true, ramp: logoRamp}
+	case kindKeys:
+		// The hint is a table of keys, not a sentence: it is the first thing a new
+		// session puts under the banner, and a paragraph of dim text there is the
+		// dullest block on screen. The cell is prestyled by keyRows — a key in the
+		// accent, its meaning dim — so the row must not be styled or wrapped again.
+		return transcriptRow{style: styleHint, keys: true, prestyled: true}
 	case kindImage:
 		// An empty style on purpose, paired with prestyled: the preview brings its
 		// own colours, so there is nothing to add and something to break.
@@ -161,11 +194,17 @@ func (rr *renderedRows) addAll(other renderedRows) {
 // edge, or broken across rows, reads as corruption rather than as a logo. The
 // header names the app regardless, so losing the art costs nothing.
 func rowRows(text string, width int, row transcriptRow) renderedRows {
+	// A key map is its own layout, not a paragraph that happens to contain dots:
+	// it decides its own columns, and falls back to wrapIndent when the panel is
+	// too narrow to hold two of them.
+	if row.keys {
+		return keyRows(text, width, row)
+	}
 	// Markdown is only applied where the model produced it. Tool output and the
 	// user's own prompts are literal text — a path or a JSON payload that happens
 	// to contain "**" must survive untouched.
 	if row.markdown {
-		rows := renderMarkdown(text, width, row.style)
+		rows := renderMarkdownWith(text, width, row.style, row.syn)
 		for i, r := range rows {
 			rows[i] = row.first + r
 		}
@@ -198,6 +237,116 @@ func rowRows(text string, width int, row transcriptRow) renderedRows {
 		}
 	}
 	return renderedRows{rows: rows}
+}
+
+// keyRows lays a list of shortcuts out as a key map — the keys right-aligned in
+// one column, their meanings left-aligned in the next, two pairs to a row when
+// the panel can hold them.
+//
+// The input is the one sentence the first screen has always carried, split on
+// the middle dot its translations use, so a language keeps a single string for
+// the hint instead of one per key and the layout stays the renderer's business.
+// The key is the first word of each item: every shortcut in the catalogue is a
+// single ASCII token (ctrl+e, up/down, esc), and the meaning is what follows it.
+//
+// The grid is a courtesy, not a requirement. When the panel is too narrow for a
+// column with its labels intact the sentence is wrapped instead — the same text
+// the first screen used to show, which always fits because it is prose.
+func keyRows(text string, width int, row transcriptRow) renderedRows {
+	type pair struct{ key, label string }
+	var pairs []pair
+	maxKey := 0
+	for _, item := range strings.Split(text, " · ") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		key, label, _ := strings.Cut(item, " ")
+		pairs = append(pairs, pair{key: key, label: strings.TrimSpace(label)})
+		maxKey = max(maxKey, ansi.StringWidth(key))
+	}
+	if len(pairs) == 0 {
+		return renderedRows{}
+	}
+
+	// One cell of air after a key, two between the columns. The last column of a
+	// row is not padded: a line that ended in spaces would carry them into the
+	// selection, and copying a hint nobody meant to copy is a small rudeness the
+	// renderer can simply not commit.
+	//
+	// Each column is as wide as its own contents, not as wide as the longest
+	// label in the list: a shared width is what makes the right-hand key look
+	// like it is floating in the middle of the row rather than starting a column.
+	const colGap = 2
+
+	// columnW is the width one column needs with keys right-aligned to maxKey.
+	columnW := func(items []pair) int {
+		w := 0
+		for _, p := range items {
+			w = max(w, maxKey+1+ansi.StringWidth(p.label))
+		}
+		return w
+	}
+
+	cols, perCol := 1, len(pairs)
+	if len(pairs) > 1 {
+		half := (len(pairs) + 1) / 2
+		if columnW(pairs[:half])+colGap+columnW(pairs[half:]) <= width {
+			cols, perCol = 2, half
+		}
+	}
+	if columnW(pairs) > width {
+		rows := wrapIndent(text, width, row.first, row.rest)
+		for i := range rows {
+			rows[i] = row.style.Render(rows[i])
+		}
+		return renderedRows{rows: rows}
+	}
+
+	columns := [][]pair{pairs}
+	if cols == 2 {
+		columns = [][]pair{pairs[:perCol], pairs[perCol:]}
+	}
+	widths := make([]int, len(columns))
+	for i, col := range columns {
+		widths[i] = columnW(col)
+	}
+
+	rows := perCol
+	if cols == 2 {
+		rows = max(len(columns[0]), len(columns[1]))
+	}
+	var out renderedRows
+	for r := 0; r < rows; r++ {
+		var line strings.Builder
+		for c, col := range columns {
+			if r >= len(col) {
+				break
+			}
+			if c > 0 {
+				line.WriteString(strings.Repeat(" ", colGap))
+			}
+			p := col[r]
+			line.WriteString(styleKey.Render(p.key))
+			// The key field is padded *after* the key, so every meaning starts at the
+			// same cell while the keys themselves stay on the column's left edge.
+			// Right-aligning them was tried and looks like debris: a table of words
+			// is read left to right, and a key whose first letter moves from row to
+			// row is a key the eye has to find again every line.
+			line.WriteString(strings.Repeat(" ", maxKey-ansi.StringWidth(p.key)+1))
+			line.WriteString(styleHint.Render(p.label))
+			// Pad only a column that has another one beside it, so every key in
+			// the right-hand column starts at the same place.
+			if c < len(columns)-1 {
+				spent := maxKey + 1 + ansi.StringWidth(p.label)
+				if pad := widths[c] - spent; pad > 0 {
+					line.WriteString(strings.Repeat(" ", pad))
+				}
+			}
+		}
+		out.add(strings.TrimRight(line.String(), " "), codeRef{})
+	}
+	return out
 }
 
 // diffRow is one line of a change block as the renderer sees it: the marker,
@@ -384,6 +533,12 @@ func diffGroup(mark string, rows []diffRow, path string, avail, numw int, row tr
 // for. The wrap width shrinks by the same amount, so nothing gains a row.
 const chatIndent = 2
 
+// promptBar is the rule drawn down the left edge of a user prompt. It has to be
+// a cell the terminal agrees on: █ is one cell in every font and needs no
+// padding trick, where a box-drawing vertical (│) is sometimes drawn with a gap
+// above and below and then the bar reads as a dashed line.
+const promptBar = "▌"
+
 func (m *uiModel) renderHistory() string {
 	w := m.contentWidth() - chatIndent
 	if !m.historyDirty && m.cachedWidth == w && m.cachedHistory != "" {
@@ -401,8 +556,39 @@ func (m *uiModel) renderHistory() string {
 	// the content the viewport is still showing.
 	m.rowRefs = m.rowRefs[:0]
 	var b strings.Builder
+	// lastRowBlank says whether the row most recently written was empty, so a gap
+	// asked for twice is still one gap: the welcome already ends with a blank
+	// line, and a rule that appended another would leave the first screen with a
+	// hole in it.
+	lastRowBlank := true
+	writeGap := func() {
+		if lastRowBlank {
+			return
+		}
+		b.WriteString("\n")
+		// The row is written here rather than stored in the history (see
+		// turnGap): the history is what a rewind counts and an export prints, and
+		// a blank line in it would be a message nobody sent. It still has to push
+		// a ref, because rowRefs is positional: a screen row without an entry
+		// shifts every citation and every change block below it by one.
+		m.rowRefs = append(m.rowRefs, codeRef{})
+		lastRowBlank = true
+	}
 	for i := range m.history {
 		l := &m.history[i]
+		// A turn starts where the user speaks, and every turn but the first is
+		// set off by one blank row. Without it a long session is a single sheet
+		// of text at one indent, and the eye cannot find where the answer before
+		// stopped and the question after began — which is what the user meant by
+		// the transcript being dull.
+		//
+		// The closing answer gets the same treatment after a tool result: the
+		// block above it is what the agent did, and the reply is what it makes of
+		// it. Run together, a one-line answer reads as the last line of the
+		// command's output.
+		if l.kind == kindUser || (l.kind == kindAgent && i > 0 && m.history[i-1].kind == kindToolRes) {
+			writeGap()
+		}
 		row := m.rowStyle(l.kind)
 		var rr renderedRows
 		hit := false
@@ -419,6 +605,10 @@ func (m *uiModel) renderHistory() string {
 				// prestyled one already carries its own colours; wrapping either
 				// again would nest the escapes and break the width accounting.
 				if row.markdown || row.prestyled {
+					continue
+				}
+				if len(row.ramp) > 0 {
+					rr.rows[i] = row.ramp[i%len(row.ramp)].Render(r)
 					continue
 				}
 				rr.rows[i] = row.style.Render(r)
@@ -449,6 +639,13 @@ func (m *uiModel) renderHistory() string {
 				b.WriteString(margin + r + "\n")
 			}
 			m.rowRefs = append(m.rowRefs, rr.at(j))
+			lastRowBlank = strings.TrimSpace(ansi.Strip(r)) == ""
+		}
+		if len(rr.rows) == 0 {
+			// A line that drew nothing leaves the row above it as the last one
+			// on screen, so the next gap must be decided against that row and not
+			// against a row that was never written.
+			continue
 		}
 	}
 	m.cachedHistory = b.String()

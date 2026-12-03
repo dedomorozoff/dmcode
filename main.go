@@ -29,6 +29,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/hooks"
 	"github.com/dedomorozoff/dmcode/internal/host"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
+	"github.com/dedomorozoff/dmcode/internal/llm"
 	"github.com/dedomorozoff/dmcode/internal/lspmgr"
 	dmmcp "github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
@@ -618,6 +619,21 @@ func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, load
 		ExactWindow: exact,
 		SessionID:   opts.resume.ID,
 		SessionsDir: config.SessionsDir(),
+		// A headless turn has no transcript to put a note in, so a shrink that
+		// silently took twenty tools away would be invisible. stderr is where
+		// -p already says what it is doing.
+		OnRetry: func(ev llm.RetryEvent) {
+			if ev.Shrink == nil {
+				return
+			}
+			s := ev.Shrink
+			fmt.Fprintf(os.Stderr, "dmcode: %s caps a request at %d characters — sending %d of %d tools",
+				ev.Provider.Model, s.Cap, s.Kept, s.Total)
+			if s.Trimmed > 0 {
+				fmt.Fprintf(os.Stderr, ", %d earlier messages dropped", s.Trimmed)
+			}
+			fmt.Fprintln(os.Stderr)
+		},
 	})
 	if err != nil {
 		return err

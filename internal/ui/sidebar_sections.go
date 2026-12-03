@@ -193,7 +193,7 @@ func (m *uiModel) mcpSidebar(w int, row func(lipgloss.Style, string)) {
 			// process that is running perfectly well.
 			row(styleHint, " "+truncate(fmt.Sprintf("%s %s", st.Name, i18n.T("(no tools)")), w-1))
 		default:
-			row(styleTool, " ⏺ "+truncate(fmt.Sprintf("%s %d", st.Name, len(st.Tools)), w-3))
+			row(styleTool, " ● "+truncate(fmt.Sprintf("%s %d", st.Name, len(st.Tools)), w-3))
 		}
 	}
 }

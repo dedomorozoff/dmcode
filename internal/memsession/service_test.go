@@ -462,6 +462,29 @@ func TestTranscriptOfLimitsToTheTail(t *testing.T) {
 	}
 }
 
+// TestFullTranscriptKeepsEveryTurn: an export is the whole conversation, not
+// the tail a session switch shows. maxTurns 0 is the "all of it" spelling, and
+// a walk that read it as "zero turns" would produce an empty document.
+func TestFullTranscriptKeepsEveryTurn(t *testing.T) {
+	s := newTestService(t)
+	sess := mustCreate(t, s, "s1")
+	for i := range 30 {
+		appendEvent(t, s, sess, userEvent(promptText(i%5)))
+		appendEvent(t, s, sess, agentEvent("ответ"))
+	}
+	tr, err := s.FullTranscript(testApp, testUser, "s1")
+	if err != nil {
+		t.Fatalf("FullTranscript: %v", err)
+	}
+	if len(tr.Turns) != 30 {
+		t.Fatalf("got %d turns, want all 30", len(tr.Turns))
+	}
+	if tr.Turns[0].User != promptText(0) || tr.Turns[29].User != promptText(4) {
+		t.Errorf("the document starts at %q and ends at %q, want the whole session",
+			tr.Turns[0].User, tr.Turns[29].User)
+	}
+}
+
 // TestTranscriptOfMarksAnUnansweredPrompt: a turn cut short by an error or an
 // Esc has no answer, and printing it as one would misrepresent what happened.
 func TestTranscriptOfMarksAnUnansweredPrompt(t *testing.T) {

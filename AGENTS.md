@@ -130,10 +130,12 @@
   - `internal/skills`: OpenCode-compatible skill discovery and the `skill` tool. Sources are `.opencode/skills`, `.claude/skills`, `.agents/skills`, native `.dmcode/skills` (workspace and home), and `~/.config/opencode/skills`; a skill is a nested `SKILL.md` or a flat `.md`. The id is path-derived and exact; frontmatter `name` is only a label. Later sources override earlier ones, so project beats global. `metadata.opencode/autoinvoke: false` and `disable-model-invocation: true` keep a skill out of the advertised list while leaving it loadable by id. The tool is appended to both act and read-only sets in `main.go`, so plan mode and sub-agents can use it.
   - `internal/rag`: the local retrieval index. A JSON file under `~/.dmcode/rag` (override `DMCODE_RAG_DIR`), one per workspace, containing line-numbered chunks and a BM25 index derived on load. `Build` walks text files and optionally saved conversations; `Search` never rebuilds. The index is a cache, not history.
   - `internal/compact`: manual `/compact`. It calls the same public `compaction.NewLLMSummarizer` ADK's tail-retention path uses, summarizes all but the newest eight events, and appends a `session.Event` carrying `Actions.Compaction.CompactedContent`. It works even when automatic compaction is off.
+  - `internal/export`: a stored `memsession.Transcript` as one Markdown document. Prose stays prose, consecutive tool traffic is folded into `<details>`, a diff stays a diff, and a truncated session or an unanswered turn says so. Pure, so the document is asserted line by line without a terminal; `internal/ui/export.go` adds the path check and the goroutine.
   - `internal/mcp`: external MCP servers — config from `~/.dmcode/mcp.json` and the workspace `.mcp.json` (the common `mcpServers` format, a stdio `command` or a `url`), one lazy `mcptoolset` per server, wired through `llmagent.Config.Toolsets` so a dead server costs nothing until a turn needs it. `States` is the one eager pass: what each server offered, or why it could not be asked.
   - `internal/ui`: the Bubble Tea TUI — `ui.go` (event loop, status bar, turn
     plumbing), `frame.go` (frame geometry, assembly, selection paint),
-    `render.go` (row rendering, `rowStyle`, `renderHistory`, cell wrapping),
+    `theme.go` (the palette, the border and every chrome style — roles, not
+    colours), `render.go` (row rendering, `rowStyle`, `renderHistory`, cell wrapping),
     `markdown.go` (reply rendering), `mode.go` (plan/act, and the pending
     agent-requested switch), `history.go` (prompt history, `/cd`), `rewind.go`
     (ctrl+z, session switching), `jump.go` (clicking a change opens the file at that line),
@@ -206,6 +208,71 @@ Columns are cells, not bytes and not runes: the loop decodes each rune and asks
 counting runes cuts the first one in half. `TestSelectionCountsWideRunesAsTwoCells`
 is the one that would catch a regression there.
 
+### The look
+
+`internal/ui/theme.go` owns the palette and the chrome styles, and the call
+sites name a role (`cAgent`, `cTool`, `cErr`) rather than a colour. Three
+decisions are worth keeping:
+
+- **The reply is the terminal's own foreground** (`cAgent` is
+  `lipgloss.NoColor`). A painted body is a body unreadable on the profile it was
+  not tuned for: the old white reply vanished on a light terminal, because 15 is
+  a terminal's *brightest* colour, not its default one. Every other colour here
+  is a signal, and a signal needs a background to stand against.
+  `TestTheReplyUsesTheTerminalsOwnColour` is the guard.
+- **Every text role clears 3:1 against black *and* white.** The pigments are
+  mid-tone on purpose; `TestPaletteStaysReadableOnBothProfiles` computes WCAG
+  contrast, so a nicer-looking shade that fails on a light profile is a test
+  failure rather than a taste argument. A real light theme — darker inks rather
+  than middle ones — is still a plan item; the middle tones are a compromise and
+  are documented as one.
+- **The logo's ramp is applied in `renderHistory`, not in `rowRows`.** rowRows is
+  what the width tests compare against the plain art, and the logo is dropped
+  whole when it does not fit; a ramp that added a cell would make the banner
+  disappear on a terminal that used to hold it. `TestTheLogoRampKeepsItsWidth`
+  strips the escapes and measures the cells.
+
+The chrome follows from the same rule: rounded borders, the sidebar a step
+dimmer than the chat panel, and the input box the only accented frame, because
+it is the one target on screen. A test that hard-codes an SGR instead of asking
+the style fails the next time the palette is tuned — `sgrPrefix` and
+`backgroundSGR` in `theme_test.go` are how a test says "this row is dimmed"
+without naming the pigment.
+
+### The rhythm of the transcript
+
+Four decisions make a long session readable at a glance, and each is a thing
+that reads fine in code and wrong on a screen full of text:
+
+- **The turn gap is drawn, not stored.** A blank row before every prompt but the
+  first separates one turn from the next; `renderHistory` writes it from the
+  shape of the history. Appending it to `m.history` would put a message nobody
+  sent into the record that a rewind counts, `/debug` lists and an export prints.
+  Because `rowRefs` is positional, the drawn row pushes a zero ref — a screen row
+  without an entry shifts every citation below it by one, and a click then opens
+  the wrong line silently. `TestTheClickIndexCountsTheTurnGap` is the guard.
+- **The gap is asked for by a condition, not repeated.** `lastRowBlank` remembers
+  whether the row just written was empty, so a rule that wants a gap where one
+  already exists is still one gap. The welcome block already ends with a blank
+  line; a second one would leave the first screen with a hole in it.
+- **The prompt wears a bar on every row of it.** `▌` (a half block) rather than
+  `│` (box drawing): a font may draw the box vertical with a gap above and below,
+  and the bar then reads as a dashed line. A marker on the first row only leaves
+  the wrap looking like something the agent said.
+- **The key hint is a table, not a sentence.** `keyRows` splits the translated
+  hint on the middle dot its translations already use, right-aligns nothing and
+  left-aligns the keys, and lays out two columns when the panel holds them —
+  falling back to the wrapped sentence when it does not, because half a hint is
+  not a hint. Keeping the i18n string whole is why the layout is the renderer's
+  job: one string per language, not one per key.
+
+**The glyphs are part of the palette.** `⏺` (U+23FA) and `⎟` (U+239F) look like
+the right marks and are *missing* from both Cascadia Mono and Consolas — the
+fonts answer with `.notdef`, so a machine whose terminal does not fall back to a
+symbol font opens every tool line with a tofu box. `●` and `│` are in both at one
+cell. This is not visible in code review and only appears in a picture of the
+frame; it is why the visual pass is done on a rendered PNG as well.
+
 ### From a change in the transcript to the file
 
 A `kindDiff` row can be clicked and the editor opens the file at that line
@@ -274,6 +341,28 @@ became a hundred escape sequences. The marking happens in `mdInline`'s plain
 run, cut into pieces and rendered side by side, because a style applied around
 an already-rendered string nests two escape sequences and the inner reset
 cancels the outer one for everything after it.
+
+### Code in a reply
+
+A fenced block is collected whole before it is drawn, and a fence that names a
+language is coloured by that language's lexer (`internal/editor/syntax`). Three
+decisions:
+
+- **The block is collected, not streamed line by line.** A block comment or a
+  multi-line string is one token; colouring each line as it arrives would break
+  the token at the first line that is only half of it.
+- **The tag is the first word of the info string, and no tag means no guess.**
+  `` ```go title=main.go `` is Go; a bare fence keeps the single code colour,
+  because guessing a language from the text would restyle a block the author
+  deliberately left plain.
+- **Highlighting paints, it does not rewrite.** A highlighted row is cut to the
+  panel after styling (`indentCodeRow`), and `cutCells` is measured in cells and
+  escape-aware, so a long line is cut without splitting an escape or a rune.
+  `TestAFencedBlockIsHighlightedByItsLanguage` asserts the stripped text is
+  identical to the plain path.
+
+The renderer is handed the same highlighter the diff blocks use
+(`uiModel.diffHighlighter`), so a reply and a change block read in one theme.
 
 ### The editor's empty buffer
 
@@ -433,6 +522,30 @@ test in `internal/ui/mode_test.go`:
 by accident; a cast would keep that true silently and build the wrong agent the
 day either side is reordered. A yolo session that finds no `yoloTools` says so
 rather than showing a badge it cannot honour.
+
+### Conversation is not a task
+
+The act instruction used to open with "1. EXPLORE: use list_dir and glob", and
+the project briefing asked for `project_map` "once at the start". Both are
+orders that every message satisfies, and the result was the reported behaviour:
+"привет, как дела" answered with a directory listing.
+
+The workflow cannot be dropped — a coding agent that does not explore is
+useless — so the instruction now says which messages it is for. Three rules:
+
+- **The case is named.** A greeting, a thank-you, a question about dmcode or
+  about the conversation is conversation, and gets a sentence with no tool call.
+- **The workflow and the map are conditional.** "Workflow, for a request that
+  touches the code", and `project_map` "at the moment a turn first needs the
+  project — not before a greeting".
+- **`run_command` is verification, not a way to look around.** Every command runs
+  in the user's workspace and its output is charged to the conversation; reading
+  a file is what answers "what is in here".
+
+`TestAGreetingIsNotATask` pins all three in the text that reaches the model, in
+every mode, because the text is the only lever dmcode has here. It cannot pin
+behaviour: whether a model then answers a greeting with a greeting is a claim
+about the model, and no live endpoint has been asked since this was written.
 
 ### Questions and delegation
 
@@ -642,6 +755,45 @@ next. `retryable()` answers "is another host worth trying" and so allows a 401;
 `sameEndpointRetryable()` answers "is asking this host again worth it" and does
 not. Keeping them separate is the point — a rejected key is another endpoint's
 problem, not a reason to repeat the same request twice.
+
+### A request larger than the endpoint's cap
+
+`internal/llm/payload.go`. A 413 whose body names a *character* cap is typed as
+`PayloadTooLargeError`, apart from the token-window `ContextExceededError` in
+`context.go`, because the two have opposite answers: a window overflows on every
+host and wants a bigger model or a compaction, a character cap belongs to the
+host that stated it and wants a *smaller request*.
+
+Pollinations' anonymous text host caps a whole request at 16,000 characters,
+counting messages and tools, and dmcode's twenty-eight tool declarations are
+roughly thirty thousand, so no turn can succeed unshrunk. Four decisions:
+
+- **The figure is read, not invented.** `payloadCap` pulls `N characters max` /
+  `maximum of N characters` out of the `error.message`. A 413 with no number
+  cannot be fitted against and is not retried. The cap is *learned*, remembered
+  on the `chatModel`, and applied before the first attempt of every later
+  request, so only the first turn pays the second round trip.
+- **Two levers, history before tools.** `fitPayload` drops older conversation
+  first, keeping the system instruction and everything from the last user
+  message on — the only cut that cannot orphan a tool result from the call that
+  asked for it — and then drops tools. The tools are what the turn can still
+  *do*, so history is spent first. `payloadMargin` keeps headroom under the
+  stated cap for `max_tokens` and the JSON shell.
+- **The order of the drop is a separate list from `MakeTools`.**
+  `payloadPriority` names the coding core first
+  (`read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `run_command`, …)
+  and `sub_agent`, `ask_user`, `skill`, the LSP and RAG tools, `web_search`,
+  `fetch_url` last; an unknown tool name is first to go. `run_command` sits
+  ahead of `glob`: a free-tier turn that can read, edit and test is worth more
+  than one that can also list. `TestFitPayloadKeepsTheCodingCore` pins it.
+- **A shrunk request says so.** `withPayloadFit` retries once and reports
+  through the same `onRetry` callback a backoff uses, as
+  `RetryEvent.Shrink`; the UI draws a `kindSys` note, not "attempt 1/1 in
+  0ms". Said once per endpoint. A headless `-p` prints the same line to stderr.
+  If even the smallest request dmcode can build does not fit, the typed 413 is
+  reported with the figure. `retryable()` returns true for a
+  `PayloadTooLargeError` so another pool member can try the full request;
+  `sameEndpointRetryable()` still says no.
 
 ### A local model loads behind the interface
 
@@ -948,6 +1100,33 @@ summary. `compact.ErrNothing` is reported as a normal "nothing to compact yet",
 not as an error. `noteCompaction` is no longer gated on
 `compactionConfig()`: a manual summary must show in the sidebar even on a model
 whose window is unknown.
+
+### Export
+
+`/export <file.md>` writes the conversation as one Markdown document. The
+rendering is `internal/export` — a pure function of `memsession.Transcript` —
+and `internal/ui/export.go` adds only the two things a terminal owns: the path
+check and the goroutine. Four decisions:
+
+- **Tool traffic is folded, not dropped.** Consecutive calls and results become
+  one `<details>` block; a diff stays a fenced diff block. An export of the prose
+  alone is a conversation *about* code, not the work on it.
+- **The document says what it is not.** A session the store only partly loaded
+  (`Transcript.Truncated`) and a turn with no answer (`Turn.Broken`) are both
+  stated; silence would make the file claim to be the whole session.
+- **The walk is `FullTranscript`, not `TranscriptOf(…, a big number)`.**
+  `maxTurns == 0` is the "all of it" spelling, so the constant a session switch
+  uses for "a few lines" stays where it is. A test pins that 0 means 30 of 30,
+  not zero.
+- **The file is written plainly, inside the workspace, and never journaled.**
+  It is the user's copy of the conversation, not an edit the agent made: the
+  change tally and the undo journal belong to the agent's writes, and a rewind
+  that deleted the export would be undoing something nobody asked it to touch.
+  `filepath.Rel` refuses a target outside `dmtools.Root()`.
+
+`clamp` cuts on a rune boundary by asking `utf8.ValidString`, not by testing the
+last byte: a cut that stops right after the first byte of a multi-byte rune is
+invalid, and the byte test used to leave it behind.
 
 ### The turn journal
 
