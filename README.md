@@ -847,9 +847,14 @@ family. A file name carries no colour at all — the terminal's own ink is the o
 foreground that reads on any profile. The colours of *code* stay the
 highlighter's own, because a language's palette is not the application's.
 
-Still ahead, and listed in the roadmap: a real light theme (`/theme`), a turn
-header with a time and an edit count, and a check that the roles survive a
-16-colour terminal and `NO_COLOR`.
+Still ahead, and listed in the roadmap: a real light theme (`/theme`) and a turn
+header with a time and an edit count.
+
+On a 16-colour terminal the palette is measured rather than hoped at: the pairs
+whose merging would change meaning (two modes, a tool call and a passing check)
+are kept apart, and the two merges sixteen slots cannot avoid are written down
+— a heading and the prompt share the one saturated blue, and the words
+`WORKING` and `STOPPED` carry what the colour cannot.
 
 ## Keys
 

@@ -32,7 +32,7 @@ const (
 	Accent     = "#8E7BFF" // headings, section labels, the brand's start
 	Accent2    = "#D96BC4" // the brand's end, the version, a second heading level
 	BrandEnd   = "#E0508F" // the last stop of the logo ramp
-	Tool       = "#169B83" // a tool call, and a citation in a reply
+	Tool       = "#0E9E9E" // a tool call, and a citation in a reply
 	User       = "#2E8BFF" // the prompt the user typed
 	Err        = "#E0506E" // a refusal, a failed command, a removed line
 	Success    = "#1F9E5A" // an added line, a passing check
@@ -49,7 +49,7 @@ const (
 
 	BadgeQuiet = "#37305A" // READY: a chip, not a shout
 	BadgeAct   = "#28C76F" // ACT: the working mode
-	BadgePlan  = "#22C8B4" // PLAN: read-only
+	BadgePlan  = "#17C3D6" // PLAN: read-only
 	BadgeWork  = "#FFB020" // WORKING, LOADING
 	BadgeStop  = "#FF5C7A" // STOPPED, and YOLO
 

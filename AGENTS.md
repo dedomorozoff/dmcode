@@ -295,6 +295,20 @@ and `TestTheEditorHasNoColoursOfItsOwn` scans the package's sources for a
 the scan catches one that was *added* at a call site — which is how the second
 palette grew the first time.
 
+**Degrading is measured, not assumed.** A style renders truecolor escapes and
+the *writer* downsamples them (`colorprofile.Writer`), so a test that calls
+`Style.Render` and looks at the result sees truecolor whatever profile it
+thought it was testing — the first attempt at this returned an empty string and
+would have "proved" that every role survives. Measured properly through a
+writer, a 16-colour terminal merged `ACT` with `PLAN` and a tool call with a
+passing check; both were split (plan is cyan now, a tool call is teal). Two
+merges are accepted and written down instead: sixteen slots hold one saturated
+blue, shared by a heading and the prompt (which is bold and barred), and
+`WORKING` shares bright red with `STOPPED`, where the word does the work.
+Trading the truecolor palette for distinctions only a 16-colour terminal needs
+is the wrong direction, and `TestTheRolesSurviveASixteenColourTerminal` names
+the pairs whose merge would change meaning.
+
 ### From a change in the transcript to the file
 
 A `kindDiff` row can be clicked and the editor opens the file at that line
