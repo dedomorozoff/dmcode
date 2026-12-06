@@ -808,6 +808,16 @@ runner cannot be rebuilt underneath a running one — and the conversation carri
 over. It cannot go the other way: returning to plan mode is `Tab`, and that one
 is yours.
 
+### A turn that reads and changes nothing
+
+Twelve tool calls in a row that only read, and the twelfth comes back with a
+note: make the edit or answer with what you found. It is a reminder, not a cap —
+the thirteenth read still works, because a thorough agent is not a bug — and the
+line is drawn under the result, so a session that is being steered is a session
+you can see being steered. The count starts again the moment something is
+edited, which is the fact that matters: the budget is about reading without
+changing anything, not about reading.
+
 ### What auto-edit is, and what it is not
 
 `/mode auto` is act mode with one rule added: the shell asks. It is not a

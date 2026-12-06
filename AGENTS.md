@@ -37,6 +37,15 @@
 > - **hooks** in a live session: the block, the exit code and the deadline are
 >   driven end to end against a fake endpoint and a real shell, but no live model
 >   has been refused by a hook and asked to carry on;
+> - **the reading budget**: the streak, the note, its rendering and the wrapper
+>   are covered by unit tests, but no live model has been told to stop reading
+>   and seen to do it;
+> - **auto-edit** (`/mode auto`, and a rule with `effect: ask`): the three
+>   verdicts, the posture, the adapter to the ask broker and the mode's own
+>   bookkeeping are covered — against a real decorated tool, a real reply
+>   channel and the model's key path — but no live model has ever been refused
+>   by an approval and asked to carry on, and no hand has typed `/mode auto` in
+>   a terminal;
 > - **permissions** against a live model: the decorator, the wire and the exit
 >   code are driven end to end against a fake endpoint (the refusal reaches the
 >   model as text and the process exits `2`), but no live model has been refused
@@ -143,6 +152,13 @@
     question overlay and the sub-agent notes), `plan_view.go` (the plan
     block), `git_sidebar.go` (the repository snapshot, read off the
     frame path) and `sidebar_sections.go` (CHANGES, GIT, MCP).
+  - `internal/budget`: the soft limit on a run of reading. A twelfth call in a
+    row that only reads comes back with a note — make the edit or answer — added
+    to the result the model was waiting for, and drawn under it, because the user
+    is reading the same transcript. Counts a streak, not a turn (the counter
+    resets on an edit, which is the fact that matters and needs no turn boundary
+    plumbed through every entry point), and asks `perm.Classify` what a read is
+    rather than keeping its own list.
   - `internal/perm`: the policy between the agent and its instruments — rules
     `{action, resource, effect}`, last match wins, and one decorator around
     every tool. An effect is `allow`, `deny` or `ask`, and a call that asks
@@ -618,6 +634,31 @@ than `main.go` — it needs the model's hook and the current mode. In act mode t
 model cannot ask for a mode it is already in, and cannot ask to go back to plan
 mode at all; that is `Tab`, and it belongs to the user. This is what prevents
 plan↔act oscillation.
+
+### The reading budget
+
+`internal/budget` is the answer to "he lists the tree, reads four files, and
+answers with a summary of what he saw". Nothing in the protocol stops that but
+the context window, which arrives after the money is spent. Four decisions:
+
+- **A streak, not a turn.** `Guard.Note` resets on an edit and only counts
+  `perm.Read` calls; `shell`, `web` and delegation neither count nor reset. The
+  question it answers is "has anything changed recently", and a turn boundary
+  would be a second fact to carry into every entry point — the headless path has
+  no turn to speak of.
+- **The class table decides what a read is.** `perm.Classify` is the same table
+  the policy uses; a list of read tools here would answer the same question
+  differently the first time a tool was added.
+- **Said once per streak.** A note on every call past the twelfth is noise a
+  model learns to skip.
+- **The note rides in the result, and is drawn.** It is a field of the tool
+  result the model was waiting for, not a refusal — the model may need the
+  thirteenth read — and `renderToolResult` appends it under the result, because a
+  program that quietly re-steers the agent changes behaviour with nothing on
+  screen to explain it.
+
+The wrapper is the third decorator in the chain — perm → hooks → budget → tool —
+and it packs itself in `ProcessRequest` for the reason both others document.
 
 ### Auto-edit
 

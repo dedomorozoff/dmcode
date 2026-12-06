@@ -22,6 +22,7 @@ import (
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/ask"
+	"github.com/dedomorozoff/dmcode/internal/budget"
 	"github.com/dedomorozoff/dmcode/internal/commands"
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/discover"
@@ -425,6 +426,21 @@ func run(opts runOptions) error {
 		}
 		yoloTools = append(yoloTools, t)
 	}
+	// The reading budget sits inside both other wrappers, so a call that a rule
+	// refused or a hook blocked never reaches it: the count is about what the
+	// agent actually did. One guard for all three sets — a streak is a fact about
+	// the session, not about which tool set the call came from.
+	guard := budget.New()
+	if agentTools, err = budget.WrapAll(agentTools, guard); err != nil {
+		return err
+	}
+	if readOnlyTools, err = budget.WrapAll(readOnlyTools, guard); err != nil {
+		return err
+	}
+	if yoloTools, err = budget.WrapAll(yoloTools, guard); err != nil {
+		return err
+	}
+
 	// Guarded last and all three at once, so no set can be forgotten: the yolo
 	// set is wrapped like the rest, and "no questions asked" does not lift a
 	// deny a user wrote down. Wrapping is idempotent, so the read-only set,
@@ -544,7 +560,7 @@ func run(opts runOptions) error {
 	// never pays for a probe of candidates it does not need.
 	// A GGUF load is still running when the interface appears; the UI shows it
 	// loading and swaps the provider in when it answers.
-	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy)
+	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy, guard)
 }
 
 // headlessMode maps --mode onto the agent mode and the label the result

@@ -23,6 +23,7 @@ import (
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/ask"
+	"github.com/dedomorozoff/dmcode/internal/budget"
 	"github.com/dedomorozoff/dmcode/internal/commands"
 	"github.com/dedomorozoff/dmcode/internal/compact"
 	"github.com/dedomorozoff/dmcode/internal/config"
@@ -506,6 +507,10 @@ type uiModel struct {
 	// shift+tab does not silently undo a deliberate plan-mode choice. It is only
 	// ever read while the mode is yolo.
 	beforeYolo agentMode
+	// guard is the reading budget the wrapped tools count into. It is held
+	// here for one reason: a new conversation is a new streak (/new), and the
+	// tools cannot see that happen.
+	guard *budget.Guard
 	// policy is the permission set every guarded tool in the session consults. It
 	// is held here for one reason: auto-edit is a posture on that set rather than
 	// a different tool list, so the mode switch has to reach it. Nil in a test
@@ -5447,7 +5452,7 @@ func (r Resume) sessionToOpen() string {
 	return r.ID
 }
 
-func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch, policy *perm.Set) error {
+func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch, policy *perm.Set, guard *budget.Guard) error {
 	if len(pool) == 0 {
 		pool = []config.Provider{p}
 	}
@@ -5463,6 +5468,7 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 	// below is the same object the decorators consult, so the badge and the
 	// behaviour cannot disagree.
 	m.policy = policy
+	m.guard = guard
 	m.ctx = ctx
 	m.mcpToolsets = mcpToolsets
 	m.mcpStates = mcpStates

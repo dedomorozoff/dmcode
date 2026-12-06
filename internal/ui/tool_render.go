@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/dedomorozoff/dmcode/internal/i18n"
 	"math"
 	"sort"
 	"strconv"
@@ -102,6 +103,20 @@ func renderToolResultUncapped(resp map[string]any) string {
 // the same way with and without them — a second renderer would be a second
 // answer to how a result reads.
 func renderToolResultLimit(resp map[string]any, uncapped bool) string {
+	out := renderToolResultBody(resp, uncapped)
+	// A note is what a decorator added to a result that was otherwise fine — the
+	// reading budget's reminder is the one that exists today. The model reads it
+	// as part of the result, and so does the user: a program that quietly advises
+	// the agent is a program whose behaviour changes with nothing on screen.
+	if note, ok := resp["note"].(string); ok && note != "" {
+		out += "\n" + i18n.T("note: ") + note
+	}
+	return out
+}
+
+// renderToolResultBody is the rendering proper; the note is appended above so
+// that every shape gets it without each branch remembering to.
+func renderToolResultBody(resp map[string]any, uncapped bool) string {
 	c := caps{uncapped: uncapped}
 	if len(resp) == 0 {
 		return "no output"

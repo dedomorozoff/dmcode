@@ -27,6 +27,7 @@ var catalog = map[Lang]map[string]string{
 		"nothing to expand":                                  "нечего разворачивать",
 		"⌘ files":                                            "⌘ файлы",
 		"cannot list files: ":                                "не удалось перечислить файлы: ",
+		"note: ":                                             "заметка: ",
 		"allow this call?":                                   "разрешить этот вызов?",
 		"allow":                                              "разрешить",
 		"refuse":                                             "отказать",

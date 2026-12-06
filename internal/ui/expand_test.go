@@ -7,6 +7,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"google.golang.org/genai"
+
+	"github.com/dedomorozoff/dmcode/internal/i18n"
 )
 
 // longResult is a tool result long enough to be cut by the transcript's caps,
@@ -200,5 +202,28 @@ func TestARewindForgetsWhatCouldBeExpanded(t *testing.T) {
 				t.Fatalf("a stale entry survived at index %d", idx)
 			}
 		}
+	}
+}
+
+// The note is advice, not a refusal, and it rides in the result the model asked
+// for — but the user is reading this transcript too, so the same line is drawn
+// under the result. A program that quietly steers the agent is a program whose
+// behaviour changes with nothing on screen to explain it.
+func TestANoteIsDrawnUnderTheResult(t *testing.T) {
+	body := renderToolResult(map[string]any{
+		"output": "a.go:1: package a\n",
+		"note":   "12 calls in a row have only read. Reading stops paying once you know what to change.",
+	})
+	if !strings.Contains(body, "a.go:1: package a") {
+		t.Fatal("the note replaced the result it was attached to")
+	}
+	if !strings.Contains(body, "12 calls in a row") {
+		t.Fatalf("the note is not on screen: %q", body)
+	}
+	// A result with no note gains nothing: the line appears only when a decorator
+	// put one there, and an empty one is not worth a row.
+	plain := renderToolResult(map[string]any{"output": "a.go:1: package a\n"})
+	if strings.Contains(plain, i18n.T("note: ")) {
+		t.Errorf("a result with no note grew one: %q", plain)
 	}
 }

@@ -335,6 +335,13 @@ func (m *uiModel) newSession(title string) {
 	}
 	// A new conversation is a new transcript, and the indices the clipped
 	// results were keyed by mean rows that no longer exist.
+	//
+	// The reading streak goes with it: those were reads of work the user has now
+	// put behind them, and a note arriving on the third call of a fresh session
+	// would be counting something nobody asked to count.
+	if m.guard != nil {
+		m.guard.Reset()
+	}
 	m.clippedResults = nil
 	m.history = append(m.history, line{kindSys, label})
 	m.historyDirty = true
