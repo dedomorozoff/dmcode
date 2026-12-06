@@ -888,11 +888,19 @@ are kept apart, and the two merges sixteen slots cannot avoid are written down
 | `tab` | plan / act mode |
 | `shift+tab` | yolo mode on / off (act and plan keep their tools) |
 | `esc` | close the dialog, or stop the current turn |
-| `↑` `↓` | prompt history, or the command list while `/` is typed |
+| `↑` `↓` | prompt history, or the list while `/` or `@` is typed |
+| `@` | name a file: `@` opens the workspace's files, `enter` completes the path |
 | `pgup` `pgdn` | scroll · `home` `end` — top and bottom |
 | `wheel` | scroll (`/mouse` turns it off, restoring drag-select) |
 | drag | select anything on screen; the selection is copied on release |
 | click | open the file at the line you clicked — a change, or a `path:line` the reply named |
+
+Typing `@` opens the workspace's own file list, narrowed as you type — the same
+dialog `/` uses, because it is the same question: what am I naming. Choosing a
+row writes the path into the mention and leaves the prompt alone, so `@` is a
+way to spell a path, not a way to send one; the agent opens the file with its
+own tools. The list and the tools share one walk of the tree, so everything
+offered is something the agent may read.
 
 Inside the editor, `F1` lists its own keys — a project tree, a git panel, a real
 PTY, LSP completions, splits and bookmarks, which is too much for a table here.

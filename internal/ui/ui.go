@@ -398,7 +398,15 @@ type uiModel struct {
 	// a cursor blink from resetting suggestSel: the rebuild runs on every message,
 	// not only on the ones that change the text.
 	suggestFor string
-	stick      bool
+	// suggestFiles says the open list is the workspace's files, not the
+	// commands: the two share the picker and differ in their title and in what
+	// Enter does with a row.
+	suggestFiles bool
+	// atFiles is the workspace's file list, walked once per folder, and atAsked
+	// keeps the walk from being started again on every keystroke that needs it.
+	atFiles []string
+	atAsked bool
+	stick   bool
 
 	// Prompt history: every prompt the user has sent, persisted in
 	// ~/.dmcode/history.jsonl and recalled with ↑/↓ like a shell. histPos ==
@@ -2099,6 +2107,14 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// the user would still have to type the command exactly.
 			if m.suggestSel < len(m.suggest) && len(m.suggest) > 0 {
 				row := m.suggest[m.suggestSel]
+				if row.at {
+					// A file row names the file the user was typing, so it is
+					// written into the mention rather than into the whole line —
+					// and the prompt is not sent: the path is one word of it.
+					m.suggest = nil
+					m.completeAt(row.text)
+					return m, nil
+				}
 				text := strings.TrimSpace(row.text)
 				m.suggest = nil
 				if row.takesArg {
@@ -2676,6 +2692,8 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusText = i18n.T("error")
 		m.history = append(m.history, line{kindErr, "error: " + msg.Error()})
 		m.historyDirty = true
+	case atFilesMsg:
+		m.handleAtFiles(msg)
 	case toolCheckMsg:
 		m.handleToolCheck(msg)
 	case proxyCheckMsg:
@@ -2688,12 +2706,13 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	m.updateSuggest()
+	atWalk := m.needAtFiles()
 	// After the input's own update, so the candidate is the text the user has
 	// actually typed — and before followVP, so a strip appearing in the same
 	// frame is measured against a viewport that has already given up its rows.
 	watch := m.watchInputImage()
 	m.followVP()
-	return m, tea.Batch(cmd, extra, watch)
+	return m, tea.Batch(cmd, extra, watch, atWalk)
 }
 
 // applyAgentText does what a round's text part asks for: append a delta, or
@@ -2823,6 +2842,9 @@ type suggestion struct {
 	// handler needs it and holds only rows. A row that needs an argument is
 	// completed into the prompt rather than run.
 	takesArg bool
+	// at marks a file row: Enter completes the mention it was offered for
+	// instead of running a command, and the row itself is a path, not a name.
+	at bool
 }
 
 // updateSuggest rebuilds the command list shown above the input.
@@ -2926,7 +2948,20 @@ func (m *uiModel) rebuildSuggest(text string) {
 	if m.palette.open || m.picker.open || m.setup.open || m.proxy.open {
 		return
 	}
-	if m.busy || !strings.HasPrefix(text, "/") {
+	if m.busy {
+		return
+	}
+	// A mention is offered wherever it is typed, including after a command's
+	// name: "/review @src/a.go" is a command with a file argument, and the file
+	// is the part of it a user cannot type from memory.
+	if frag, _, ok := atToken(text); ok {
+		m.suggestFiles = true
+		m.suggest = rankAtFiles(m.atFiles, frag)
+		m.clampSuggest()
+		return
+	}
+	m.suggestFiles = false
+	if !strings.HasPrefix(text, "/") {
 		return
 	}
 	if !strings.Contains(text, " ") {
@@ -2985,7 +3020,7 @@ func rankCommands(cmds []command, needle string) []suggestion {
 	for _, c := range cmds {
 		if rank, ok := commandRank(strings.ToLower(c.name), needle); ok {
 			out = append(out, ranked{
-				suggestion{"/" + c.name, c.desc, c.takesArg}, rank,
+				suggestion{text: "/" + c.name, desc: c.desc, takesArg: c.takesArg}, rank,
 			})
 		}
 	}

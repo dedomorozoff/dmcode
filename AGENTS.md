@@ -489,6 +489,32 @@ closed the moment it opened. A length tie-break inside a grade settles what the
 rank cannot (`/md` is `/mode`, not `/models`), and the highlighted row is the one
 a single `enter` takes, so its being the *likely* one is the whole contract.
 
+**`@` is the same list with files in it** (`internal/ui/atfiles.go`). Typing a
+mention opens the picker the `/` commands use, narrowed by `rankAtFiles`, and
+`enter` completes the word. Four decisions:
+
+- **The walk is the tools' walk.** `tools.WorkspaceFiles` uses `resolve` and
+  `isIgnoredDir`, so everything the picker offers is something the agent may
+  read; a picker with its own walk would offer paths the boundary then refuses,
+  and two lists of directories to skip would drift.
+- **The list is walked once per folder, on a goroutine.** `needAtFiles` starts it
+  on the keystroke that typed `@`, `atFilesMsg` fills the cache, and the filter
+  runs in memory. A walk inside `Update` freezes the frame on exactly that
+  keystroke; a walk per keystroke would do it on every letter of the mention.
+  `/cd` drops the cache, and a walk that lands after the change is discarded by
+  the root it recorded, because a path from the previous tree is one the new
+  boundary refuses. It also asks only when a mention is actually being typed —
+  unconditionally it would be a disk walk batched onto every keystroke.
+- **Only a mention that ends the text is completed.** `atToken` reads the last
+  word, and only if it starts with `@`. Offering rows for a `@` behind the
+  cursor would rewrite a word the user is not looking at, and the same rule is
+  what keeps `dedomorozoff@gmail.com` from being treated as a path.
+- **`enter` completes; it does not send.** A file row writes the path into the
+  mention and stops, because a path is one word of a prompt the user is still
+  writing. The path is *not* inlined either: a whole file behind one keystroke
+  spends context nobody counted, and the agent has `read_file` for what it
+  needs.
+
 Three things that are easy to get wrong here:
 
 - **An empty needle keeps the declared order.** Every command ties at rank 0, so

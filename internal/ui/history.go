@@ -277,6 +277,9 @@ func (m *uiModel) changeDir(path string) tea.Cmd {
 		m.historyDirty = true
 		return nil
 	}
+	// The file list a `@` is completed from belongs to the folder, so it goes
+	// with it: an entry naming the previous tree is a path this one cannot open.
+	m.forgetAtFiles()
 	m.workDir = tools.Root()
 	m.workDirShort = filepath.Base(m.workDir)
 	m.history = append(m.history, line{kindSys, i18n.T("folder changed to: ") + m.workDir})

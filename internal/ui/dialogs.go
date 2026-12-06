@@ -32,8 +32,12 @@ func (m *uiModel) suggestBox() string {
 	// The title names the keys, and the commands follow directly: a blank spacer
 	// row here is a row the list cannot use, and on a short terminal it is the
 	// difference between showing another command and showing the overflow marker.
+	title := i18n.T("⌘ commands")
+	if m.suggestFiles {
+		title = i18n.T("⌘ files")
+	}
 	head := []string{
-		styleHeader.Render(" "+i18n.T("⌘ commands")+" ") + styleHint.Render(i18n.T("↑↓ · enter · esc")),
+		styleHeader.Render(" "+title+" ") + styleHint.Render(i18n.T("↑↓ · enter · esc")),
 	}
 
 	rows := append([]string{}, head...)

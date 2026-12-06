@@ -25,6 +25,8 @@ var catalog = map[Lang]map[string]string{
 		"expanded the result":                                "вывод развёрнут",
 		"collapsed the result":                               "вывод свёрнут",
 		"nothing to expand":                                  "нечего разворачивать",
+		"⌘ files":                                            "⌘ файлы",
+		"cannot list files: ":                                "не удалось перечислить файлы: ",
 		"colours: /theme auto · dark · light":                "цвета: /theme auto · dark · light",
 		"theme: %s — /theme auto · dark · light":             "тема: %s — /theme auto · dark · light",
 		"theme: %s":                                          "тема: %s",
