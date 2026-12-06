@@ -108,6 +108,12 @@
 > left CHANGES clean. `TestLiveRewindCutsModelMemory` covers the runner half
 > against a real endpoint; the rest was confirmed in the TUI by hand.
 >
+> Verified on a real double-click 2026-12-06: a Windows build launched from a
+> classic console window hands the session to Windows Terminal and the interface
+> appears there — the first launch of a session starts the terminal itself, so
+> the same run also covers the positive half of `isConsole`. It did not, at
+> first: see §1, "The Windows console".
+>
 > Known gaps, deliberately left and documented in the code: the workspace
 > boundary is lexical and a symlink can escape it. The turn journal is no longer
 > one of them — it is written to `~/.dmcode/checkpoints`, so a resumed session
