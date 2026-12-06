@@ -1535,7 +1535,21 @@ func (m *uiModel) printWelcome() {
 		line{kindLogo, logo},
 		line{kindSys, ""},
 		line{kindKeys, i18n.T("ctrl+e editor · ctrl+p commands · ctrl+b panel · ctrl+y copy · ctrl+q quit · up/down history · esc stop")},
-		line{kindSys, ""})
+		line{kindSys, ""},
+		line{kindSys, i18n.T("what the agent can be asked — in your own words:")})
+	// Three examples rather than a list of capabilities. A capability is what the
+	// program has; an example is something the user can do, and the first screen
+	// is the only place with room to show the range before there is a
+	// conversation to ask in. Each line is a separate string so a translation
+	// keeps its own examples rather than translating the English ones.
+	for _, ex := range []string{
+		i18n.T("add a test for the empty-input case, then make it pass"),
+		i18n.T("why does /compact say there is nothing to compact?"),
+		i18n.T("run the tests and fix what fails, one failure at a time"),
+	} {
+		m.history = append(m.history, line{kindSys, "  › " + ex})
+	}
+	m.history = append(m.history, line{kindSys, ""})
 }
 
 func (m *uiModel) Init() tea.Cmd {

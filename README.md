@@ -769,6 +769,11 @@ Rewinding a turn brings its pictures back with the prompt, and `/new` and a sess
 switch leave them behind — they belong to the conversation that was going to carry
 them.
 
+The first screen ends with three example prompts. They are examples rather
+than a list of capabilities on purpose: a capability is what the program has, an
+example is something you can ask for, and the first screen is the only place
+with room to show the range before there is a conversation to ask in.
+
 ## Plan, act and yolo modes
 
 `tab` switches between act and plan. `shift+tab` turns yolo mode on and off —
