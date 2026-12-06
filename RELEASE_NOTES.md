@@ -1,3 +1,263 @@
+# dmCode v0.2.6
+
+v0.2.6 hands the shape of a turn to you. Permissions, hooks, slash commands and
+sub-agent definitions are files in the workspace now, the agent can ask the
+language server the same questions the editor asks, a turn can run without the
+interface at all, and a rewind outlives the process that made it. On Windows the
+session also stops trying to draw in a console that cannot, and opens in Windows
+Terminal instead.
+
+> ### ⚠️ Read this before trusting the new parts
+>
+> **No live model has been refused by any of it.** The permission decorator, the
+> hooks, `-p`, the command files and the agent definitions are driven end to end
+> against fake endpoints, real shells and real processes — the refusal reaches the
+> model as text and the process exits `2`, a hook that exits `2` blocks and one
+> that crashes does not — but no live model has been refused by a rule or a hook,
+> run a command file, or named a specialist agent. Whether a model then carries
+> on sensibly is a claim about the model.
+>
+> **MCP tools are outside the permission decorator.** They arrive through
+> `llmagent.Config.Toolsets` rather than as flat tools, so no wrapper reaches
+> them: a rule that names `shell` does not stop an MCP server whose own tools run
+> commands. This is a known gap, written down in `AGENTS.md`, not an oversight.
+>
+> **The Windows handover is verified on one machine.** A real double-click on
+> 2026-12-06 opened the session in Windows Terminal, and the first launch of a
+> session starts the terminal itself, so that run also covered the positive half
+> of the console check. Handing a session to an *already visible* Windows Terminal
+> and any terminal older than 1.25 are unproven. The code-page fallback is
+> measured only through its restore path.
+>
+> **The language-server tools are driven against a real `gopls`, not a live
+> model.** Diagnostics, definition, references and the note a write carries are
+> covered by tests against a real server, and the settle rules against a fake one.
+> Only the Go entry of the server table has ever been run: the `.ts`, `.py`, `.rs`
+> and `.c` commands come from each server's own documentation. Write-time
+> diagnostics are opt-in (`DMCODE_LSP=1`) and the 700 ms budget was measured on a
+> small module only.
+
+## Install
+
+```bash
+# macOS / Linux / BSD
+curl -fsSL https://raw.githubusercontent.com/dedomorozoff/dmcode/main/install.sh | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/dedomorozoff/dmcode/main/install.ps1 | iex
+```
+
+Or from a checkout:
+
+```bash
+make install       # -> $(go env GOBIN), or GOPATH/bin
+```
+
+Or with Go 1.26+:
+
+```bash
+go install github.com/dedomorozoff/dmcode@v0.2.6
+```
+
+## What's new since v0.2.5
+
+### Your rules, between the model and its tools
+
+`.dmcode/permissions.json`, `permissions.local.json` and a home copy, each a list
+of `{action, resource, effect}`; the last matching rule wins. A denial is a
+*result*, not an error — text that says `denied`, `do_not_retry` and what to do
+instead, because a tool error invites the retry you just refused. The check runs
+on every resource a call names, so a `move_file` is refused if either end is, and
+paths are normalised (case-folded on Windows only, since a URL is not a file).
+
+A rule can also say `effect: ask`: the turn stops, the question overlay asks, and
+the model continues on your answer. `/mode auto` is that posture for a whole
+session. `yolo` stays what it was — `shift+tab`, and nothing but the key reaches
+it, because a mode whose cost is paid while it runs has to be something you
+pressed for.
+
+### Your own commands around a tool call
+
+`.dmcode/hooks.json` and `~/.dmcode/hooks.json`, both applied, around
+`PreToolUse` and `PostToolUse`. The order is the contract: permissions →
+PreToolUse → the tool → PostToolUse. The payload is JSON on stdin, never an
+argument line — a command built from a model's arguments is a quoting bug waiting
+for a filename with a space. Exit `2` blocks with your text; any other non-zero
+exit is a note naming the command, because blocking everything because a script
+broke is a machine nobody can work on. Every hook has a deadline and the same
+process-tree kill `run_command` gets.
+
+On Windows there is a trap worth knowing: a *called* program's exit status
+arrives as `1`, so a hook written as `bash script.sh` loses its `exit 2` and
+becomes a note. Write `exit 2` in the hook itself, or answer
+`{"decision":"deny"}`, which works everywhere.
+
+`UserPromptSubmit`, `SessionStart` and `Stop` are not wired in this version; a
+file that names one is reported at startup rather than silently ignored.
+
+### Commands as files
+
+A Markdown file with frontmatter in `.dmcode/commands`, `.opencode/commands` or
+`.claude/commands`, global or per project, becomes a slash command. A command is
+a prompt with holes, not a program: `$ARGUMENTS`, `$1`…`$9`, `@path` and
+`` !`cmd` `` — and the last one only when the file lists `allowed-tools:
+run_command` and your permission rules allow it. The order of substitution is the
+safety property: the body is expanded first and your words are inserted after, so
+a command that inlines `$ARGUMENTS` cannot be made to execute something by the
+person typing the argument.
+
+A built-in name wins, so a file cannot shadow `/quit`; `enter` on a command that
+needs an argument completes it instead of running it empty; `agent` and `model` in
+the frontmatter are parsed and not applied, because this version runs one model
+per session.
+
+### Agents as files
+
+`.dmcode/agents`, `.opencode/agents`, `.claude/agents`, global or per project. A
+definition names tools — which *narrow* the read-only set the delegation already
+had, never widen it — and a `model:`, which moves that delegation to another
+endpoint and says so if the pool lacks it. `sub_agent` and `ask_user` are dropped
+however they are named: recursion, and a question whose context you cannot see.
+`mode: primary` is refused rather than obeyed read-only, and a tool name the set
+does not have is reported once at startup and once in the result, because an
+agent that believes it has `grep` comes back with a thin report for a reason
+nobody can see.
+
+### One turn without the interface
+
+```bash
+dmcode -p "why does TestThing fail?" -mode plan -output-format json
+```
+
+`-p` runs the same session, the same store and the same runner without the TUI,
+with `-output-format text|json|stream-json`, `-mode act|plan|yolo`, `-max-turns`
+and `-verbose`. `ask_user` stays in the tool set and answers "skipped"
+immediately, because withdrawing it would change the instruction for a reason
+that is not the model's. Text mode buffers a round, so a provider that rewrites
+its own deltas is not printed twice. A refused permission exits `2`.
+
+### A rewind that outlives the process
+
+The turn journal lives on disk now: `~/.dmcode/checkpoints/<session>/journal.jsonl`
+with content addressed by sha256 in `blobs/`. The line is appended as the turn
+runs, not at the end, because the turn a rewind is most needed for is the one that
+was killed. Content never goes into the line — a 6 MB file still restores — and
+the file is a stack, so an undone turn leaves it and is not undone twice after a
+restart. A write that cannot be journaled does not fail the turn; it is recorded
+as lost, and the rewind says so instead of restoring a guess.
+
+`/rewind` takes both halves, `/rewind chat` and `/rewind files`. Bounds: 64 turn
+groups, blobs collected with their group, session directories older than 30 days
+removed when a journal opens.
+
+### The agent can ask the language server
+
+`lsp_diagnostics`, `lsp_definition` and `lsp_references`, on the same client the
+editor uses. A server is started by a question, never by a write; "clean" and
+"did not answer" are different answers, so the tools wait for the diagnostics to
+settle (250 ms of quiet) and report `settled: false` as "ask again", never as
+"fine". Every line number crossing the boundary is converted — LSP counts from
+zero, the tools count from one. At most `DMCODE_LSP_MAX` servers (two) are kept,
+least recently used closed first, and `/cd` closes the ones rooted in the old
+tree. With `DMCODE_LSP=1` a write carries the diagnostics as a note under a
+700 ms budget.
+
+### Windows opens in Windows Terminal
+
+A double-clicked `dmcode.exe` used to open in the classic console, where this
+interface cannot be read: conhost decodes UTF-8 by its own code page (866 on a
+Russian Windows), so the logo's block glyphs arrive as two or three letters each,
+and its font was chosen for `cmd`. The session now hands itself to Windows
+Terminal before it draws anything, carrying the command line over whole — so `-s`,
+`-C` and a prompt with spaces arrive as typed. `DMCODE_NO_WT=1` keeps it in the
+current console, which is then switched to UTF-8 and put back on exit; `-p`,
+`--version`, a pipe and a terminal that already speaks UTF-8 are never relaunched.
+
+The first version of this shipped a bug that only a double-click could find: the
+launcher was started with `SW_HIDE`, and a process's first `ShowWindow` obeys
+that value — so when the launch started Windows Terminal itself, its window was
+born hidden, and the terminal being single-instance meant every later launch
+forwarded a tab into that invisible window. The old console closed as designed and
+nothing appeared. `HideWindow` is gone and a test holds the bit.
+
+### A long session resumes from its tail
+
+Opening a session reads its last 256 KiB instead of the whole file, doubling the
+window until the newest 2 000 events are in it. Measured on this machine: 2 000
+events (1.0 MiB) 27 ms before and 18 ms now; 20 000 (9.7 MiB) 232 → 25 ms; 40 000
+(19.4 MiB) 437 → 20 ms — flat in the size of the file rather than linear in it.
+The session list counts events in 1 MiB blocks without decoding them: 83 → 33 ms
+on five long sessions, and a line too long for a scanner no longer drops a whole
+session out of `/sessions`.
+
+### A request larger than the endpoint's cap
+
+Pollinations' anonymous text host caps a request at 16 000 characters counting
+messages *and* tools, and dmcode's tool declarations are roughly thirty thousand,
+so no turn could succeed unshrunk. A 413 that names a character cap is now a
+type of its own, distinct from a token window: the figure is read out of the
+error, remembered, and applied before the first attempt of every later request.
+History is spent before tools, keeping the system instruction and everything from
+the last user message on; the coding core is the last to go. A shrunk request
+says so once per endpoint, in the transcript and on stderr.
+
+### `/export`
+
+`/export notes.md` writes the conversation as one Markdown document. Tool traffic
+is folded into `<details>` rather than dropped, a diff stays a fenced diff, and a
+session that was only partly loaded and a turn with no answer both say so.
+Written plainly, inside the workspace, and never journaled: it is your copy of the
+conversation, not an edit the agent made.
+
+### The chat and the editor draw from one palette
+
+The palette moved into `internal/theme`, above both halves, so opening the editor
+no longer changes the hue family. There is a light palette as well as a dark one
+(`/theme auto|dark|light`), and a switch repaints everything — a style captured
+its colours when it was built, so both halves rebuild theirs through one hook, and
+a test renders the transcript to prove the cached rows are gone too.
+
+Measured on a 16-colour terminal rather than assumed: `ACT` and `PLAN` had merged,
+and so had a tool call and a passing check; plan is cyan now and a tool call teal.
+The editor has no colours of its own — a scan test fails on a 256-colour literal
+in that package, which is how the second palette grew the first time.
+
+### Smaller things
+
+- **`@path`** in the prompt names a file, with completion as you type.
+- **A turn that only reads** says something, instead of looking finished.
+- **The first screen** says what the agent is for, with examples.
+- **`/theme` without an argument** reports the mode and the syntax instead of
+  guessing; a command is no longer its own prefix (`/newer` stays a prompt).
+
+### Fixes
+
+- **The tree was formatted by two `gofmt` versions.** 1.27 ends an alignment run
+  at a key much longer than its neighbours and 1.26 aligns the whole run, so each
+  rewrote the other's output and CI — which pins the version from `go.mod` — was
+  permanently red on the Russian catalogue. The runs are explicit now.
+- **`winterm.Relaunch`'s non-Windows stub** had drifted from its Windows twin,
+  which no native build could see; every cross-compile was failing.
+- **`lspmgr.Definition`** built a context with the budget it was handed and then
+  ignored it: the tool advertised a deadline it never applied.
+- **The watcher test** names an inotify shortage for what it is instead of
+  failing as though the watcher were broken — the CI runner shares that budget
+  with every other test binary running at the same moment.
+
+## Known limitations
+
+The MCP gap above is the one to know before relying on permissions. The workspace
+boundary is lexical: the tools that open a file re-check after following symlinks
+and `grep` skips them, but a symlink is still a place the boundary cannot see.
+Sending a picture to a model remains unverified end to end, and the Linux and
+macOS clipboard ladder is exercised through injected commands rather than a real
+pasteboard. Skills, local retrieval and `/compact` have unit and wire-shape tests
+but no live-model coverage. `-p` has only ever answered a fake server. `AGENTS.md`
+keeps the full, maintained list — it is longer than this paragraph, and every
+entry in it is a thing nobody has watched work.
+
 # dmCode v0.2.5
 
 v0.2.5 gives the agent a memory it can search, a way to load instructions on
