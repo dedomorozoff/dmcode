@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -244,7 +245,7 @@ func (m *Model) gotoDefinitionAt(path string, line, col int) tea.Cmd {
 	return func() tea.Msg {
 		_ = c.EnsureOpened(path, lang, text)
 		c.DidChange(path, text, 1)
-		loc, err := c.Definition(path, line, col)
+		loc, err := c.Definition(context.Background(), path, line, col)
 		return lspDefinitionMsg{path: path, loc: loc, err: err}
 	}
 }

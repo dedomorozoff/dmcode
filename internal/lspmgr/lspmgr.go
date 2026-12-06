@@ -353,7 +353,7 @@ func Definition(ctx context.Context, path string, line, col int, budget time.Dur
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	loc, err := s.client.Definition(path, line, col)
+	loc, err := s.client.Definition(ctx, path, line, col)
 	mu.Lock()
 	s.used = time.Now()
 	mu.Unlock()

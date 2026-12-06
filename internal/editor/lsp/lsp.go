@@ -550,9 +550,13 @@ func (c *Client) Completion(path string, line, col int) ([]CompletionItem, error
 }
 
 // Definition requests the jump target for Go to Definition.
-func (c *Client) Definition(path string, line, col int) (*Location, error) {
+//
+// The context is the caller's lifetime, like References: the editor jumps on a
+// tab that lives as long as the program and passes a background one, while the
+// agent's tool runs inside a turn with a budget and passes that.
+func (c *Client) Definition(ctx context.Context, path string, line, col int) (*Location, error) {
 	abs, _ := filepath.Abs(path)
-	res, err := c.call("textDocument/definition", map[string]interface{}{
+	res, err := c.callCtx(ctx, "textDocument/definition", map[string]interface{}{
 		"textDocument": map[string]interface{}{
 			"uri": pathToURI(abs),
 		},
