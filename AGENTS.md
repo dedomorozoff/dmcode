@@ -313,10 +313,28 @@ Four decisions:
   already Windows Terminal.
 
 Verified against the real `wt.exe`: `wt -d <dir> cmd /c …` writes its file into
-that directory, and `spawn` — `DETACHED_PROCESS`, `HideWindow`, the marker in the
-child's environment — starts that app-execution alias and outlives the caller. Not
-verified: the positive half of `isConsole` (this machine's test shell has no
-console), and therefore a real double-click handover.
+that directory, and `spawn` — `DETACHED_PROCESS`, the marker in the child's
+environment — starts that app-execution alias and outlives the caller.
+
+**Measured after it shipped, and it was wrong: the launcher was started hidden.**
+`HideWindow: true` sets `STARTF_USESHOWWINDOW` with `SW_HIDE`, and the first
+`ShowWindow` call of a process ignores its own argument in favour of that value —
+and the first launch of a session starts Windows Terminal itself rather than
+handing a tab to one that exists. Its window was therefore born hidden: with the
+flag set, every top-level window of the process reported `IsWindowVisible ==
+false`, including one titled `dmcode — [untitled]` that was running perfectly.
+Because the terminal is single-instance, every later double-click forwarded a tab
+into that invisible window: the console `main` returned from closed as designed
+and nothing appeared, which reads as the terminal crashing at launch.
+`launchAttr` now hides nothing — Windows Terminal is a GUI application, so no
+console flashes either — and `TestTheLauncherIsNotStartedHidden` holds the bit.
+The whole path was re-measured afterwards: `cmd.exe` → `dmcode.exe` → the
+launching process gone → a window with a handle and the title `dmcode —
+[untitled]` → dmcode alive. That run also exercises the positive half of
+`isConsole`, which the earlier note had recorded as unproven.
+
+Still unproven: the handover when a *visible* Windows Terminal is already
+running (the tab joins it), and any Windows Terminal older than 1.25.
 
 ### The rhythm of the transcript
 

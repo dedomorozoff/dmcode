@@ -118,13 +118,32 @@ func cwd() string {
 
 // spawn starts Windows Terminal detached from this process, so it outlives the
 // console the session was started from.
+// launchAttr is the creation attributes the launcher is started with, and it is
+// a named function because one field in it is a trap: HideWindow must stay
+// false, and the reason is measured rather than stylistic.
+//
+// HideWindow sets STARTF_USESHOWWINDOW with SW_HIDE, and the first ShowWindow
+// call of a process ignores its own argument in favour of that value. Windows
+// Terminal is one of the processes we may be *starting* — the first launch of a
+// session is the terminal itself, not a hand-off to an existing one — so its
+// window is created hidden and never shown. Because Windows Terminal is
+// single-instance, every later launch then forwards its tab into that invisible
+// window: the user double-clicks dmcode, the old console closes as designed, and
+// nothing appears. Measured on 1.25: with HideWindow every top-level window of
+// the process reported IsWindowVisible == false, and dropping it made the same
+// spawn produce a window with a handle and a title.
+//
+// Nothing is flashed by leaving it false: Windows Terminal is a GUI application,
+// so it draws no console of its own, and DETACHED_PROCESS already severs the
+// child from this console.
+func launchAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
+}
+
 func spawn(argv []string) error {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "DMCODE_RELAUNCHED=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: windows.DETACHED_PROCESS,
-	}
+	cmd.SysProcAttr = launchAttr()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
