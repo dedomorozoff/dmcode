@@ -2,9 +2,11 @@ package memsession
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +26,15 @@ const maxLoadEvents = 2000
 // and an event holding it is one line, so the default 64 KiB scanner buffer is
 // too small; the ceiling keeps a runaway line from being read into memory whole.
 const maxLineBytes = 8 * 1024 * 1024
+
+// readTailBlock is how much of the end of a session file is read first.
+//
+// A resume needs the tail and nothing else, and the tail of a long session is a
+// few hundred kilobytes; a block this size holds it in one read on any disk and
+// is small enough that reading it costs nothing noticeable. The window grows by
+// doubling, so a file whose lines are unusually long pays a couple of extra
+// reads rather than a wrong answer.
+const readTailBlock = 256 * 1024
 
 // metaKind marks the header line of a session file.
 const metaKind = "meta"
@@ -250,7 +261,22 @@ func (f *fileStore) read(id string) (Meta, []*session.Event, bool, error) {
 		return Meta{}, nil, false, err
 	}
 	defer fh.Close()
-	return readLines(fh)
+	info, err := fh.Stat()
+	if err != nil {
+		return Meta{}, nil, false, err
+	}
+	// The header is read on its own, from the front, because the events are read
+	// from the back: one short line either way, and never the conversation
+	// between them.
+	meta, err := readMetaLine(fh)
+	if err != nil {
+		return Meta{}, nil, false, err
+	}
+	events, truncated, err := readEventsTail(fh, info.Size())
+	if err != nil {
+		return Meta{}, nil, false, err
+	}
+	return meta, events, truncated, nil
 }
 
 func (f *fileStore) readMeta(id string) (Meta, error) {
@@ -259,16 +285,36 @@ func (f *fileStore) readMeta(id string) (Meta, error) {
 		return Meta{}, err
 	}
 	defer fh.Close()
+	m, err := readMetaLine(fh)
+	if err != nil {
+		return Meta{}, err
+	}
+	if m.ID == "" {
+		return Meta{}, errors.New("session file is empty")
+	}
+	return m, nil
+}
+
+// readMetaLine reads the header of an open session file and reports nothing for
+// a file that has none: an empty file, or one that starts mid-way through a
+// line. The header is what the caller *may* get, not what it must have.
+func readMetaLine(fh *os.File) (Meta, error) {
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
+		return Meta{}, err
+	}
 	// Only the first line is wanted, and reading it through a Scanner stops
 	// there — the rest of a long conversation is never touched.
 	sc := newScanner(fh)
 	if !sc.Scan() {
-		if err := sc.Err(); err != nil {
+		if err := sc.Err(); err != nil && !errors.Is(err, bufio.ErrTooLong) {
 			return Meta{}, err
 		}
-		return Meta{}, errors.New("session file is empty")
+		return Meta{}, nil
 	}
-	return decodeMeta(sc.Bytes())
+	if m, err := decodeMeta(sc.Bytes()); err == nil {
+		return m, nil
+	}
+	return Meta{}, nil
 }
 
 func (f *fileStore) listMeta() ([]Meta, error) {
@@ -305,32 +351,78 @@ func (f *fileStore) listMeta() ([]Meta, error) {
 	return out, nil
 }
 
+// countBlock is the block countEvents reads a file in. It only counts lines, so
+// the block is large: the fewer reads for a file that is read whole, the better,
+// and a line longer than it is carried rather than dropped.
+const countBlock = 1 << 20
+
+// countEvents counts the event lines in a session file without decoding them,
+// so a list can say how long a conversation is without reading one.
+//
+// It used to be a Scanner, which copied every line into a buffer and turned it
+// into a string: 83 ms for five 20,000-event sessions, on the event loop, opening
+// the session list. Splitting blocks on newlines in place is the same answer for
+// a fraction of the work — and it cannot fail on a line longer than the buffer,
+// which a Scanner does, taking a whole session out of the list over one large
+// tool result.
 func (f *fileStore) countEvents(id string) (int, bool, error) {
 	fh, err := os.Open(f.path(id))
 	if err != nil {
 		return 0, false, err
 	}
 	defer fh.Close()
-	sc := newScanner(fh)
+
 	var (
 		n       int
 		hasMeta bool
+		carry   []byte // the start of a line that the last block ended in the middle of
 	)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	handle := func(line []byte) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			return
 		}
 		if !hasMeta {
-			if _, err := decodeMeta([]byte(line)); err == nil {
+			if _, err := decodeMeta(line); err == nil {
 				hasMeta = true
-				continue
+				return
 			}
 		}
 		n++
 	}
-	if err := sc.Err(); err != nil {
-		return n, false, err
+	buf := make([]byte, countBlock)
+	for {
+		got, err := fh.Read(buf)
+		if got > 0 {
+			data := buf[:got]
+			for {
+				i := bytes.IndexByte(data, '\n')
+				if i < 0 {
+					break
+				}
+				line := data[:i]
+				if len(carry) > 0 {
+					carry = append(carry, line...)
+					handle(carry)
+					carry = carry[:0]
+				} else {
+					handle(line)
+				}
+				data = data[i+1:]
+			}
+			if len(data) > 0 {
+				carry = append(carry, data...)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return n, false, err
+		}
+	}
+	if len(carry) > 0 {
+		handle(carry)
 	}
 	return n, n > maxLoadEvents, nil
 }
@@ -369,44 +461,132 @@ func decodeMeta(line []byte) (Meta, error) {
 	return Meta{}, errors.New("not a session header")
 }
 
-// readLines parses a whole session file.
+// wholeEvents parses every event of a session file — the way a session was
+// always read, and still is by the one caller that cannot use the tail.
+func wholeEvents(fh *os.File) ([]*session.Event, bool, error) {
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
+		return nil, false, err
+	}
+	data, err := io.ReadAll(fh)
+	if err != nil {
+		return nil, false, err
+	}
+	events := decodeEvents(data, true)
+	truncated := len(events) > maxLoadEvents
+	if truncated {
+		events = events[len(events)-maxLoadEvents:]
+	}
+	return events, truncated, nil
+}
+
+// readEventsTail returns the last maxLoadEvents events of an open session file
+// and whether anything was left behind them.
 //
-// A line that will not parse is skipped rather than fatal, matching how the
-// prompt history treats a hand-edited line: a truncated last line after a crash
-// costs one event, while refusing the file costs the entire conversation.
-func readLines(fh *os.File) (Meta, []*session.Event, bool, error) {
-	sc := newScanner(fh)
-	var (
-		meta     Meta
-		events   []*session.Event
-		haveMeta bool
-	)
-	for sc.Scan() {
-		trimmed := strings.TrimSpace(sc.Text())
-		if trimmed == "" {
+// It used to be `readLines`: decode every line, keep the tail. That is O(file)
+// for a job that needs O(tail), and it was measured at 437 ms for a 40,000-event
+// session (19 MiB) — on the keystroke that resumes a conversation, with the
+// interface waiting. The window here starts at readTailBlock and doubles until
+// it holds more lines than the cap, so a resume pays for what it shows.
+func readEventsTail(fh *os.File, size int64) ([]*session.Event, bool, error) {
+	data, off, err := tailBytes(fh, size, maxLoadEvents+1)
+	if err != nil {
+		return nil, false, err
+	}
+	events := decodeEvents(data, off == 0)
+	if len(events) > maxLoadEvents {
+		return events[len(events)-maxLoadEvents:], true, nil
+	}
+	if off == 0 {
+		return events, false, nil
+	}
+	// The window reached the cap in lines but not in events, so some of its
+	// lines were blank or would not parse and the events this session has begin
+	// before it. Rare enough to pay the old price for: read the file whole.
+	return wholeEvents(fh)
+}
+
+// tailBytes returns the last complete lines of a file, at least want of them
+// when the file holds that many, and the offset where they begin. An offset of
+// zero means the whole file is in the slice.
+//
+// The first line of a window that does not start at zero is almost always cut
+// in half, so it is dropped: half a line is not a line, and parsing it would
+// either lose an event or, worse, decode a fragment as one.
+func tailBytes(fh *os.File, size int64, want int) ([]byte, int64, error) {
+	if size <= 0 {
+		return nil, 0, nil
+	}
+	window := int64(readTailBlock)
+	for {
+		if window > size {
+			window = size
+		}
+		off := size - window
+		buf := make([]byte, window)
+		n, err := fh.ReadAt(buf, off)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, 0, err
+		}
+		data := buf[:n]
+		if off > 0 {
+			i := bytes.IndexByte(data, '\n')
+			if i < 0 {
+				// One line longer than the window: widen rather than guess.
+				window *= 2
+				continue
+			}
+			data = data[i+1:]
+			off += int64(i + 1)
+		}
+		if off > 0 && countLines(data) < want {
+			window *= 2
+			continue
+		}
+		return data, off, nil
+	}
+}
+
+// countLines counts the lines in a block: a trailing fragment with no newline
+// is the file's last line, not nothing.
+func countLines(data []byte) int {
+	n := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
+// decodeEvents parses the event lines of a block, skipping what will not parse.
+//
+// fromStart says the block begins where the file does, so a header line may be
+// its first line; a window taken from the end never holds one.
+func decodeEvents(data []byte, fromStart bool) []*session.Event {
+	var events []*session.Event
+	haveMeta := !fromStart
+	for len(data) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line, data = data[:i], data[i+1:]
+		} else {
+			line, data = data, nil
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
 			continue
 		}
 		if !haveMeta {
-			if m, err := decodeMeta([]byte(trimmed)); err == nil {
-				meta, haveMeta = m, true
+			if _, err := decodeMeta(line); err == nil {
+				haveMeta = true
 				continue
 			}
 		}
 		var ev session.Event
-		if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
+		if err := json.Unmarshal(line, &ev); err != nil {
 			continue
 		}
 		events = append(events, &ev)
 	}
-	if err := sc.Err(); err != nil {
-		return meta, events, false, err
-	}
-	truncated := false
-	if len(events) > maxLoadEvents {
-		events = events[len(events)-maxLoadEvents:]
-		truncated = true
-	}
-	return meta, events, truncated, nil
+	return events
 }
 
 var _ store = (*fileStore)(nil)

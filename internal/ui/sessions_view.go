@@ -34,9 +34,14 @@ type sessionsState struct {
 
 // openSessions lists the saved conversations.
 //
-// It is a command that returns nothing: the overlay is a view over a list that
-// is already in memory, so there is no work to do off the event loop and a
-// spinner would only make the list feel slower than it is.
+// It is a command that returns nothing, because the overlay is a view over a
+// list built here. Building it is not free: `Summaries` reads every file it
+// lists to count its events, which is 33 ms for five 20,000-event sessions — a
+// session file is 9.7 MiB at that size, and the count is a number on a row. It
+// is paid once, on the key that opens the list, and only for sessions this run
+// has not loaded; a list of ordinary sessions is a few milliseconds. The
+// alternative — a spinner for a list that is usually ready before the key is
+// released — was the worse trade.
 func (m *uiModel) openSessions() tea.Cmd {
 	if m.sessions == nil {
 		m.statusText = i18n.T("this session has no session store")

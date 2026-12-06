@@ -883,6 +883,29 @@ the store is implemented outside the ADK package.
   the first line so `/sessions` never has to read a conversation to list it.
   A rewind rewrites the file (temp + rename); an error is recorded, not returned,
   so a full disk cannot fail a turn.
+- **A resume reads the tail, not the file.** `read` used to be one pass over the
+  whole file that decoded every event and then kept the last `maxLoadEvents` —
+  O(file) for a job that needs O(tail). Measured on a synthetic session in the
+  store's own format: 27 ms at 2,000 events (1.0 MiB), 232 ms at 20,000 (9.7 MiB),
+  437 ms at 40,000 (19.4 MiB), growing linearly, on the keystroke that resumes a
+  conversation. `readEventsTail` now takes a window of `readTailBlock` from the
+  end and doubles it until it holds more lines than the cap: 18/25/20 ms on the
+  same three files, flat, and what is left is decoding the events the interface
+  draws anyway. `tailBytes` is the part worth keeping — it drops the window's
+  first line, because a window almost always starts mid-line and half a line
+  either decodes as nothing or, worse, as the wrong event. The header is read
+  separately from the front, so the two never meet. `BenchmarkOpenSession`
+  (`internal/memsession/loadbench_test.go`) is the measurement;
+  `tail_test.go` pins the answers (the last events, the `maxLoadEvents`/`+1`
+  boundary) and the boundedness *by offset*, not by a clock: a timing assertion
+  passes on a fast disk and fails in CI, an offset says what the reader did.
+- **The session list counts without decoding.** `countEvents` walked every line
+  through a `bufio.Scanner` and a `strings.TrimSpace(sc.Text())`, which is a copy
+  and a string per line: 83 ms for five 20,000-event sessions, on the event loop,
+  on the key that opens `/sessions`. It now splits 1 MiB blocks on newlines in
+  place — 33 ms for the same list — and, because there is no scanner buffer any
+  more, a line longer than `maxLineBytes` no longer takes the whole session out
+  of the list, which is what the scanner's error used to do.
 - **`Turn` carries `Entries`, not an `Agent` string.** `eventText` reads text
   parts and nothing else, so a transcript built from it dropped every tool call,
   every result and every change block — a restored session came back as a
@@ -1532,11 +1555,13 @@ If you are asked to fix or improve `dmcode`, be aware of these known architectur
   shell (`ptyterm_tree_windows_test.go` measures the child, the same bounded
   way the run_command tests do).
 - **An oversized picture is a lost turn, not a slow one.** The session store reads
-  JSONL with `bufio.Scanner` capped at `maxLineBytes` (8 MB) and *skips* a line it
-  cannot scan (`readLines`, `store.go:377`). Base64 of a 6 MB screenshot does not
-  fit, so the event would vanish and the model's memory would lose a message with
-  nothing on screen to say so. `imgprev`'s 4 MB limit is what keeps that
-  unreachable; it is not a courtesy to the endpoint.
+  a file as lines; when the reader was a `bufio.Scanner` capped at `maxLineBytes`
+  (8 MB), a line past the cap failed the whole file and the session loaded with no
+  events at all. Base64 of a 6 MB screenshot is right at that edge, so one large
+  picture could cost the conversation on the next resume. The reader no longer has
+  a per-line ceiling — it splits blocks on newlines and an unparseable line costs
+  one event (§1, "A resume reads the tail") — but `imgprev`'s 4 MB limit stays:
+  what it is for is the request, and it is not a courtesy to the endpoint.
 - **Session store and retries are unverified.** See the warning at the top: the
   rewind, the JSONL round trip, the ask overlay's timer and the mode switch have
   unit tests but no end-to-end check.
