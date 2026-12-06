@@ -272,6 +272,11 @@ var catalog = map[Lang]map[string]string{
 		"selection copied (%d characters)": "выделение скопировано (%d символов)",
 
 		// Proxy.
+		//
+		// The blank lines in this block and in /export's are load-bearing: a key
+		// twice as long as its neighbours ends gofmt's alignment run in 1.27 and
+		// does not in 1.26, so without an explicit boundary the two versions
+		// rewrite the block into each other's shape forever. CI pins 1.26.6.
 		"show or set the HTTP proxy":                        "показать или задать HTTP-прокси",
 		"set up the HTTP proxy (a dialog: on, off, bypass)": "настроить HTTP-прокси (диалог: вкл, выкл, исключения)",
 		"proxy: none (direct connection)":                   "прокси: нет (прямое соединение)",
@@ -279,7 +284,9 @@ var catalog = map[Lang]map[string]string{
 		"proxy: bypass list cleared":                        "прокси: список исключений очищен",
 		"proxy: the provider answered through it":           "прокси: провайдер ответил через него",
 		"proxy: the request failed — ":                      "прокси: запрос не удался — ",
+
 		"set one with: /proxy <url> · clear with: /proxy off · bypass with: /proxy no <list>": "задать: /proxy <url> · отключить: /proxy off · исключения: /proxy no <список>",
+
 		"checking the proxy…":                     "проверяю прокси…",
 		"? proxy — now: ":                         "? прокси — сейчас: ",
 		"direct connection":                       "прямое соединение",
@@ -370,8 +377,10 @@ var catalog = map[Lang]map[string]string{
 		"usage: /export <file.md>":                              "usage: /export <файл.md>",
 		"could not export: ":                                    "не удалось экспортировать: ",
 		"the export must stay inside the workspace":             "экспорт должен оставаться внутри воркспейса",
-		"exported to ":                                          "экспортировано в ",
-		"exported %d turns to %s":                               "экспортировано %d ходов в %s",
+
+		// Same boundary as the proxy block: these two are a run of their own.
+		"exported to ":            "экспортировано в ",
+		"exported %d turns to %s": "экспортировано %d ходов в %s",
 
 		// Sessions.
 		"start a new session, the old one is kept (ctrl+n)":        "начать новую сессию, старая сохраняется (ctrl+n)",

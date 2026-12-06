@@ -1463,6 +1463,18 @@ go build -o dmcode.exe .
 
 Always verify compilation and run `go test ./...` after any code modification.
 
+**The formatter is versioned, and CI pins a different version from a dev
+machine.** CI reads the Go version out of `go.mod` (1.26.6 today) and runs
+`gofmt -l` with it; a developer with Go 1.27 gets 1.27's `gofmt`, whose alignment
+rule differs in one detail: it ends a composite literal's alignment run at a key
+much longer than its neighbours where 1.26 aligns the whole run. On a block that
+disagrees, each version rewrites the other's output — forever, and CI is the one
+that fails. `internal/i18n/catalog_ru.go` has two such blocks, marked with blank
+lines and a comment; the blank lines are load-bearing and must not be "tidied".
+Reproduce CI's formatter with `GOTOOLCHAIN=go1.26.6 go fmt ./...`, and check
+both after adding a long key to a big map or a long signature to a block of
+aligned ones.
+
 ---
 
 ## 3. Core Coding Conventions & Rules
