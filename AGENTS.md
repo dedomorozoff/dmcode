@@ -145,7 +145,10 @@
     frame path) and `sidebar_sections.go` (CHANGES, GIT, MCP).
   - `internal/perm`: the policy between the agent and its instruments — rules
     `{action, resource, effect}`, last match wins, and one decorator around
-    every tool. The decorator is the whole of the enforcement: there is no
+    every tool. An effect is `allow`, `deny` or `ask`, and a call that asks
+    blocks on the user's answer through `ask.Broker.Approver`; a posture
+    (`Set.SetPosture`) answers for the calls no rule names, which is what
+    auto-edit mode is. The decorator is the whole of the enforcement: there is no
     second place a rule is checked, because a second place is a second answer
     to "may this run".
   - `internal/commands`: the workspace's own slash commands — a Markdown file
@@ -615,6 +618,37 @@ than `main.go` — it needs the model's hook and the current mode. In act mode t
 model cannot ask for a mode it is already in, and cannot ask to go back to plan
 mode at all; that is `Tab`, and it belongs to the user. This is what prevents
 plan↔act oscillation.
+
+### Auto-edit
+
+`/mode auto` is the middle ground the plan asked for, and it is deliberately
+**not** a fourth tool set. The tools are act's; what changes is the policy the
+decorator consults. `perm.Set.SetPosture(PostureAutoEdit)` makes a `shell` call
+no rule mentions *ask*, and `setModeValue` (`internal/ui/mode.go`) is the one
+place a mode becomes real — it assigns the mode and moves the posture together,
+so a path that changes the badge and not the behaviour is a path nobody wrote.
+
+Four decisions:
+
+- **A posture, not a rule.** The alternative was for the mode to write rules into
+  a set at runtime, which would mean the policy the user wrote and the policy the
+  mode wrote living in one file with no way to tell them apart. The posture is
+  read last, only for calls no rule names, so a user's `allow` still wins for the
+  command it names — and `/mode act` removes every trace of the mode in one
+  store.
+- **Files are the line.** An edit is visible in a diff and one `ctrl+z` away; a
+  command is neither. That is the whole reason the mode exists, and it is why
+  `web` is not in it: a search reaches outward but reads.
+- **No key reaches it.** `Tab` is the plan/act pair and `shift+tab` is yolo; a
+  mode whose cost is a question per command has to be something the user asked
+  for by name, and `/mode auto` is the name. `/mode yolo` still refuses, for the
+  reason it always did.
+- **Yolo suspends it.** Entering yolo sets the posture autonomous — a set that
+  asks would not be the mode the key promises — and coming back restores it,
+  because `beforeYolo` records the mode and the mode carries its posture.
+
+The refusal a model gets is the same three-field result a rule produces, with
+`do_not_retry`, so a refused command is not retried as a transient failure.
 
 ### Yolo mode
 
@@ -1090,6 +1124,32 @@ file has three spellings and the rule matches one of them.
 **MCP tools are the known gap**: they arrive through `llmagent.Config.Toolsets`,
 not as a flat tool, so no wrapper reaches them. A rule that names `shell` does
 not stop an MCP server whose own tools run commands.
+
+### The third verdict
+
+A rule's `effect` is `allow`, `deny` or **`ask`**, and `ask` is a different
+answer rather than a softer deny: the call is put to the user, the tool's
+goroutine blocks on the answer, and the turn carries on with a yes or a refusal.
+Four decisions:
+
+- **An approval is a question, so it uses the question.** `ask.Broker.Approver`
+  built in `internal/ask` turns the broker into perm's seam: the same overlay,
+the same `esc`, the same timeout, the same rule about nobody answering. A second
+  dialog would be a second answer to "does this program stop and ask", and the
+  one that drifted would be the one that forgot silence is not consent.
+- **The refusal is a refusal.** The recommended option is `refuse`, so a timeout
+  — if one is turned on — lands on no rather than on a grant nobody gave. A
+  detached broker and a cancelled turn are both no, and the model is told which
+  of the three things happened: the user said no, nobody could be asked, or the
+  turn was stopped.
+- **The seam is a function, not an interface.** `perm.Approver` is
+  `func(ctx, Call) bool`, so the TUI can hand in the broker, a test can hand in a
+  closure, and a headless run hands in nothing — which is the case that must
+  refuse.
+- **`WrapAll` wraps a set with no rules.** It used to return the tools untouched,
+  and that made the posture below unreachable: a policy with no file is the
+  normal case, and a mode that says "ask about the shell" has to reach the
+decorator that asks. See §1, "Auto-edit".
 
 ### Workspace boundary
 

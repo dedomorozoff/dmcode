@@ -53,6 +53,7 @@ func TestTheRolesSurviveASixteenColourTerminal(t *testing.T) {
 		a, b string
 	}{
 		{"two modes", hexBadgeAct, hexBadgePlan},
+		{"ACT and AUTO", hexBadgeAct, hexBadgeAuto},
 		{"a tool call and a passing check", hexTool, hexSuccess},
 		{"a heading and a failure", hexAccent, hexErr},
 		{"a hint and a border", hexDim, hexBorder},

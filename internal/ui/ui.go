@@ -36,6 +36,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/llm"
 	"github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
+	"github.com/dedomorozoff/dmcode/internal/perm"
 	"github.com/dedomorozoff/dmcode/internal/textround"
 	"github.com/dedomorozoff/dmcode/internal/theme"
 	"github.com/dedomorozoff/dmcode/internal/todo"
@@ -505,6 +506,11 @@ type uiModel struct {
 	// shift+tab does not silently undo a deliberate plan-mode choice. It is only
 	// ever read while the mode is yolo.
 	beforeYolo agentMode
+	// policy is the permission set every guarded tool in the session consults. It
+	// is held here for one reason: auto-edit is a posture on that set rather than
+	// a different tool list, so the mode switch has to reach it. Nil in a test
+	// that builds a model without one, and then nothing asks anything.
+	policy *perm.Set
 
 	// History render cache for streaming performance
 	cachedHistory string
@@ -1282,7 +1288,7 @@ func (m *uiModel) builtinCommands() []command {
 			m.followVP()
 			return nil
 		}},
-		{name: "mode", desc: i18n.T("switch plan/act mode (tab)"), run: func(m *uiModel) tea.Cmd {
+		{name: "mode", desc: i18n.T("switch plan/act mode (tab); /mode auto asks before a command"), run: func(m *uiModel) tea.Cmd {
 			return m.toggleMode()
 		}},
 		{name: "cd", desc: i18n.T("change the working folder (/cd opens a folder browser)"), run: func(m *uiModel) tea.Cmd {
@@ -5441,7 +5447,7 @@ func (r Resume) sessionToOpen() string {
 	return r.ID
 }
 
-func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch) error {
+func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch, policy *perm.Set) error {
 	if len(pool) == 0 {
 		pool = []config.Provider{p}
 	}
@@ -5453,6 +5459,10 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 	m.agentLines = agentLines
 	m.custom = custom
 	m.pool = pool
+	// The policy is shared with the tools main already wrapped: the mode move
+	// below is the same object the decorators consult, so the badge and the
+	// behaviour cannot disagree.
+	m.policy = policy
 	m.ctx = ctx
 	m.mcpToolsets = mcpToolsets
 	m.mcpStates = mcpStates

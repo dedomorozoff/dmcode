@@ -23,9 +23,15 @@ type runnable interface {
 // caller that wrapped some tools and not others would be a policy with a gap,
 // and nothing downstream could tell.
 func WrapAll(ts []tool.Tool, s *Set) ([]tool.Tool, error) {
-	if s == nil || len(s.rules) == 0 {
+	if s == nil {
 		return ts, nil
 	}
+	// A set with no rules still wraps. It used to return the tools untouched, and
+	// that made the posture unreachable: auto-edit says "ask about the shell"
+	// without a rules file, and a set with no file is the normal case — so the
+	// mode would have been a badge over an unguarded tool set. Wrapping is a nil
+	// check and a call per invocation, and the alternative was a policy that
+	// depends on a file existing to exist at all.
 	out := make([]tool.Tool, 0, len(ts))
 	for _, t := range ts {
 		// Already guarded: wrapping again would be a second check and a second
@@ -97,7 +103,39 @@ func (g *guarded) Run(ctx agent.Context, args any) (map[string]any, error) {
 			"what_to_do":   "This is the user's own policy, not a transient failure. Do not call this tool again with the same arguments. Say what you wanted to do and why, and let the user change the rule if they agree.",
 		}, nil
 	}
+	if res, ok := g.set.Asks(g.class.Action, resources...); ok {
+		// A call the policy puts to the user runs only on a yes. No approver is
+		// not a yes: it is a session where nobody can be asked, and the only
+		// honest answer there is no.
+		call := Call{Action: g.class.Action, Tool: g.Name(), Resource: res}
+		approver := g.set.Approver()
+		if approver == nil {
+			g.set.Refuse()
+			return map[string]any{
+				"denied":       "refused: " + g.Name() + " needs your confirmation here, and this session has no interface to ask you with",
+				"do_not_retry": true,
+				"what_to_do":   "This call is the user's decision, not yours. Do not call it again. Say what you wanted to run and why, and let the user run it, change the rule, or start a session that can ask.",
+			}, nil
+		}
+		if !approver(ctx, call) {
+			g.set.Refuse()
+			return map[string]any{
+				"denied":       "refused by the user: " + describe(call),
+				"do_not_retry": true,
+				"what_to_do":   "The user saw this call and said no. Do not run it again and do not work around it. Carry on with what you can do without it, and say what that means for the task.",
+			}, nil
+		}
+	}
 	return g.runnable.Run(ctx, args)
+}
+
+// describe is what the model is told it was refused: the command, not the
+// tool — "run_command" alone names nothing the model can reason about.
+func describe(c Call) string {
+	if c.Resource == "" {
+		return c.Tool
+	}
+	return c.Tool + ": " + c.Resource
 }
 
 // resources reads the arguments the class names. A missing argument yields the

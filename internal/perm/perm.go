@@ -40,6 +40,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -70,6 +71,14 @@ type Effect string
 const (
 	Allow Effect = "allow"
 	Deny  Effect = "deny"
+	// Ask neither allows nor refuses: the call is put to the user, and the
+	// agent waits for the answer. It is how a policy says "this one is my
+	// decision, not yours" without taking the tool away.
+	//
+	// A verdict this policy cannot reach a person for — a headless run, a pipe
+	// with nothing reading — is a refusal, and says so. An allow that nobody
+	// confirmed would be the policy quietly agreeing on the user's behalf.
+	Ask Effect = "ask"
 )
 
 // Rule is one line of a permissions file.
@@ -104,6 +113,13 @@ type Set struct {
 	root   string
 	rules  []owned
 	denied atomic.Int64
+	// posture is what an unmentioned call gets, and approver is who is asked
+	// when the answer is "ask". Both live here rather than in the decorator so
+	// every guarded tool in the session is governed by one answer — a second
+	// place to hold a posture is a second answer to "may this run". See ask.go.
+	posture    atomicPosture
+	approverMu sync.RWMutex
+	approver   Approver
 }
 
 type owned struct {
@@ -171,8 +187,10 @@ func readRules(path string) ([]Rule, error) {
 	for i, r := range wrapped.Rules {
 		switch r.Effect {
 		case Allow, Deny:
-		case "ask":
-			return nil, fmt.Errorf("%s: rule %d asks for confirmation, which this version does not implement — use allow or deny", path, i+1)
+		case Ask:
+			// A rule that asks needs somebody to ask, which the decorator decides
+			// at call time: a session with no question overlay refuses such a call
+			// rather than running it.
 		default:
 			return nil, fmt.Errorf("%s: rule %d has effect %q, want allow or deny", path, i+1, r.Effect)
 		}

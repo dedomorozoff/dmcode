@@ -8,6 +8,7 @@ import (
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
+	"github.com/dedomorozoff/dmcode/internal/perm"
 )
 
 // agentMode is what the session is allowed to do. Act edits the workspace; plan
@@ -22,6 +23,11 @@ const (
 	// deliberately not the agent package's: agentModeFrom is the only conversion,
 	// so adding a mode on either side cannot silently alias the other.
 	modeYolo
+	// modeAuto is act's reach with the shell put to the user: files are edited
+	// freely, a command is the user's decision. It is a posture, not a smaller
+	// tool set — the same tools, one of them asking — which is why entering it
+	// costs no runner rebuild beyond the one every mode change does.
+	modeAuto
 )
 
 // agentMode mirrors the agent package's modes without making the UI depend on
@@ -60,6 +66,8 @@ func (m agentMode) String() string {
 		return "PLAN"
 	case modeYolo:
 		return "YOLO"
+	case modeAuto:
+		return "AUTO"
 	}
 	return "ACT"
 }
@@ -73,6 +81,9 @@ func (m agentMode) toggled() agentMode {
 	}
 	return modePlan
 }
+
+// auto reports whether the shell is the user's decision in this mode.
+func (m agentMode) auto() bool { return m == modeAuto }
 
 // yolo reports whether this is the mode the shift+tab key turns on and off.
 func (m agentMode) yolo() bool { return m == modeYolo }
@@ -88,6 +99,8 @@ func (m *uiModel) activeTools() []tool.Tool {
 	case m.mode == modeYolo && len(m.yoloTools) > 0:
 		return m.yoloTools
 	}
+	// Auto-edit is act's set: the difference is in the policy the decorator
+	// consults, not in what the model can reach.
 	return m.tools
 }
 
@@ -123,6 +136,8 @@ func (m *uiModel) modeBadge() string {
 		return styleBadgePlan.Render(i18n.T("PLAN"))
 	case modeYolo:
 		return styleBadgeYolo.Render(i18n.T("YOLO"))
+	case modeAuto:
+		return styleBadgeAuto.Render(i18n.T("AUTO"))
 	}
 	return styleBadgeAct.Render(i18n.T("ACT"))
 }
@@ -137,7 +152,7 @@ func (m *uiModel) toggleMode() tea.Cmd {
 		m.statusText = i18n.T("wait for the turn to finish before switching mode")
 		return nil
 	}
-	m.mode = m.mode.toggled()
+	m.setModeValue(m.mode.toggled())
 	// Nothing is written to the transcript. The badge in the status bar is the
 	// whole report: a line saying "mode: ACT" pushed a blank row into a
 	// conversation the user was reading, and the badge has said the same thing on
@@ -166,25 +181,47 @@ func (m *uiModel) toggleYolo() tea.Cmd {
 		return nil
 	}
 	if m.mode.yolo() {
-		m.mode = m.beforeYolo
-		if !m.mode.yolo() && m.beforeYolo == modePlan && len(m.readOnlyTools) == 0 {
-			// The plan set is gone, so there is nothing to go back to.
-			m.mode = modeAct
+		want := m.beforeYolo
+		if want.yolo() {
+			want = modeAct
 		}
+		m.setModeValue(want)
 	} else {
 		m.beforeYolo = m.mode
-		m.mode = modeYolo
+		m.setModeValue(modeYolo)
 		if len(m.yoloTools) == 0 {
 			// No yolo set was built, so the agent would keep the question tool
 			// and the badge would be the only difference. Say so rather than
-			// showing a mode that does not do what it says.
-			m.mode = m.beforeYolo
+			// showing a mode that does not do what it says — and go back through
+			// setModeValue, so a session that came from auto-edit is asking
+			// again rather than quietly autonomous.
+			m.setModeValue(m.beforeYolo)
 			m.statusText = i18n.T("yolo mode is unavailable")
 			return nil
 		}
 	}
 	// No transcript line, for the reason in toggleMode: the badge is the report.
 	return m.rebuildRunner()
+}
+
+// setModeValue is the one place a mode becomes real.
+//
+// A mode is two things at once — which tools the agent has, and what the policy
+// does with a call no rule mentions — and the two must never disagree. Every
+// assignment goes through here so that a path which changes the badge and not
+// the posture (or the other way round) is a path nobody wrote.
+func (m *uiModel) setModeValue(next agentMode) {
+	m.mode = next
+	if m.policy == nil {
+		return
+	}
+	// Yolo is autonomy by definition: a set that asked questions would not be
+	// the mode the key promises. Everything else leans on the mode's own answer.
+	if next.auto() && !next.yolo() {
+		m.policy.SetPosture(perm.PostureAutoEdit)
+		return
+	}
+	m.policy.SetPosture(perm.PostureAutonomous)
 }
 
 // setMode switches to an explicit mode, used by the /mode command.
@@ -200,14 +237,40 @@ func (m *uiModel) setMode(name string) tea.Cmd {
 			m.statusText = i18n.T("already in act mode")
 			return nil
 		}
-	case "yolo", "auto":
+		if m.mode == modeAuto {
+			// Leaving the posture is a mode change like any other: the tools are
+			// the same set, and the difference is that nothing asks any more.
+			m.setModeValue(modeAct)
+			m.statusText = i18n.T("act mode: everything runs without asking")
+			return m.rebuildRunner()
+		}
+	case "auto", "auto-edit", "autoedit":
+		if m.mode == modeAuto {
+			m.statusText = i18n.T("already in auto-edit mode")
+			return nil
+		}
+		if m.policy == nil || len(m.tools) == 0 {
+			// No policy means nothing can ask, and a badge promising a question
+			// that can never come is worse than no mode at all.
+			m.statusText = i18n.T("auto-edit mode is unavailable in this session")
+			return nil
+		}
+		// Every other spelling falls through to the pair below; this one is
+		// handled here because it is not a member of it.
+		if m.mode == modeYolo {
+			m.beforeYolo = modeAuto
+		}
+		m.setModeValue(modeAuto)
+		m.statusText = i18n.T("files are edited freely; a command asks first")
+		return m.rebuildRunner()
+	case "yolo":
 		// Named explicitly so the answer is an explanation rather than a usage
 		// line: someone who has just heard about the mode and typed /mode yolo
 		// deserves to be told which key it is, not that the spelling was wrong.
 		m.statusText = i18n.T("yolo mode is turned on with shift+tab, not with a command")
 		return nil
 	default:
-		m.statusText = i18n.T("usage: /mode plan|act")
+		m.statusText = i18n.T("usage: /mode plan|act|auto")
 		return nil
 	}
 	// Force the toggle to land on the requested mode.
@@ -282,7 +345,7 @@ func (m *uiModel) applyPendingMode() tea.Cmd {
 			want = modeAct
 		}
 	}
-	m.mode = want
+	m.setModeValue(want)
 	// No transcript line, for the reason in toggleMode.
 	return m.rebuildRunner()
 }

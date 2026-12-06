@@ -357,6 +357,12 @@ func run(opts runOptions) error {
 	agentTools = append(agentTools, askTool)
 	readOnlyTools = append(readOnlyTools, askTool)
 
+	// A permission rule with effect "ask" — and auto-edit mode, which asks about
+	// the shell without a rule — puts the call to the user through the same
+	// broker the agent's own questions use: an approval is a question with two
+	// answers, and it wants the same overlay and the same Esc.
+	policy.SetApprover(broker.Approver())
+
 	// Skills are instructions, not instruments: the tool only reads a file the
 	// user installed. It belongs in both sets for the same reason the question
 	// tool does — loading a skill is not an edit, and plan mode is exactly
@@ -538,7 +544,7 @@ func run(opts runOptions) error {
 	// never pays for a probe of candidates it does not need.
 	// A GGUF load is still running when the interface appears; the UI shows it
 	// loading and swaps the provider in when it answers.
-	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading)
+	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy)
 }
 
 // headlessMode maps --mode onto the agent mode and the label the result
@@ -574,6 +580,13 @@ func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, load
 	if len(pool) == 0 {
 		return fmt.Errorf("no provider to run on")
 	}
+
+	// A call the policy puts to the user has nobody to put it to here. The
+	// approver is detached rather than left to fail: the guarded tool then says
+	// "this session has no interface to ask you with", which is what happened,
+	// instead of "the user refused", which would blame a person who was never
+	// asked. Either way the call does not run — silence is not consent.
+	policy.SetApprover(nil)
 
 	// Ctrl+C has to reach the turn, the model load and the session read. A
 	// headless process has no event loop to translate the key, so the signal

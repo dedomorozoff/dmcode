@@ -157,16 +157,27 @@ func TestAMalformedFileIsAnErrorNamingIt(t *testing.T) {
 	}
 }
 
-func TestAnAskRuleIsRefusedUntilItExists(t *testing.T) {
-	// Silently treating "ask" as "allow" would be the worst of the three
-	// readings: the user wrote a rule and got the opposite of it.
+func TestAnAskRuleLoadsAndAsks(t *testing.T) {
+	// An ask rule is neither of the other two, and reading it as either would be
+	// the user getting the opposite of what they wrote: as allow it runs, as deny
+	// it is never offered.
 	path := filepath.Join(t.TempDir(), "permissions.json")
-	body := `{"rules":[{"action":"shell","resource":"*","effect":"ask"}]}`
+	body := `{"rules":[{"action":"shell","resource":"git push*","effect":"ask"}]}`
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := perm.Load("", path); err == nil {
-		t.Fatal("an unimplemented effect loaded without complaint")
+	set, err := perm.Load("", path)
+	if err != nil {
+		t.Fatalf("an ask rule did not load: %v", err)
+	}
+	if res, ok := set.Asks(perm.Shell, "git push --force"); !ok || res != "git push --force" {
+		t.Fatalf("the rule did not ask about the command it names: %q %v", res, ok)
+	}
+	if _, ok := set.Asks(perm.Shell, "go test ./..."); ok {
+		t.Error("a rule about git push asked about go test")
+	}
+	if d := set.Check(perm.Shell, "git push --force"); d != nil {
+		t.Errorf("an ask rule refused instead of asking: %v", d)
 	}
 }
 

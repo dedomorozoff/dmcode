@@ -103,6 +103,7 @@ type Palette struct {
 	BadgeQuiet string
 	BadgeAct   string
 	BadgePlan  string
+	BadgeAuto  string
 	BadgeWork  string
 	BadgeStop  string
 
@@ -139,15 +140,19 @@ var DarkPalette = Palette{
 	BadgeQuiet: "#37305A",
 	BadgeAct:   "#28C76F",
 	BadgePlan:  "#17C3D6",
-	BadgeWork:  "#FFB020",
-	BadgeStop:  "#FF5C7A",
-	DiffAddBg:  "#123322",
-	DiffDelBg:  "#3A1622",
-	DiffModBg:  "#3A3218",
-	Surface:    "#241E38",
-	Select:     "#4A3E86",
-	Match:      "#B8860B",
-	MatchHi:    "#E8C547",
+	// AUTO sits between ACT and YOLO in what it permits, so it is the one fill
+	// that is neither: a violet, which is the accent family the rest of the
+	// chrome is drawn in.
+	BadgeAuto: "#A66BFF",
+	BadgeWork: "#FFB020",
+	BadgeStop: "#FF5C7A",
+	DiffAddBg: "#123322",
+	DiffDelBg: "#3A1622",
+	DiffModBg: "#3A3218",
+	Surface:   "#241E38",
+	Select:    "#4A3E86",
+	Match:     "#B8860B",
+	MatchHi:   "#E8C547",
 }
 
 // LightPalette is the same roles as darker inks: each text role clears 4.5:1
@@ -173,6 +178,7 @@ var LightPalette = Palette{
 	BadgeQuiet: "#CFC8E2",
 	BadgeAct:   "#1FA95C",
 	BadgePlan:  "#1098A8",
+	BadgeAuto:  "#8A4FD8",
 	BadgeWork:  "#D99400",
 	BadgeStop:  "#D93F5C",
 	DiffAddBg:  "#DDF2E3",
@@ -334,6 +340,7 @@ var (
 	CBadgeQuiet color.Color
 	CBadgeAct   color.Color
 	CBadgePlan  color.Color
+	CBadgeAuto  color.Color
 	CBadgeWork  color.Color
 	CBadgeStop  color.Color
 
@@ -377,6 +384,7 @@ func apply() {
 	CBadgeQuiet = lipgloss.Color(p.BadgeQuiet)
 	CBadgeAct = lipgloss.Color(p.BadgeAct)
 	CBadgePlan = lipgloss.Color(p.BadgePlan)
+	CBadgeAuto = lipgloss.Color(p.BadgeAuto)
 	CBadgeWork = lipgloss.Color(p.BadgeWork)
 	CBadgeStop = lipgloss.Color(p.BadgeStop)
 

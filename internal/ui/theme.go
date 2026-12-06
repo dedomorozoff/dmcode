@@ -65,6 +65,7 @@ var (
 	// roles so brightening one cannot make a diff illegible.
 	hexBadgeAct  = theme.DarkPalette.BadgeAct
 	hexBadgePlan = theme.DarkPalette.BadgePlan
+	hexBadgeAuto = theme.DarkPalette.BadgeAuto
 	hexBadgeWork = theme.DarkPalette.BadgeWork
 	hexBadgeStop = theme.DarkPalette.BadgeStop
 )
@@ -132,6 +133,7 @@ var (
 	// looks like is the drift the one-palette rule exists to prevent.
 	styleBadgeAct  lipgloss.Style
 	styleBadgePlan lipgloss.Style
+	styleBadgeAuto lipgloss.Style
 	// Yolo gets the alarm colour rather than a third success tone: it is the one
 	// mode where the agent will not come back and ask, and the badge is the only
 	// thing on screen that says so while a turn is already running.
@@ -192,6 +194,7 @@ func rebuildTheme() {
 	hexBadgeQuiet = p.BadgeQuiet
 	hexBadgeAct = p.BadgeAct
 	hexBadgePlan = p.BadgePlan
+	hexBadgeAuto = p.BadgeAuto
 	hexBadgeWork = p.BadgeWork
 	hexBadgeStop = p.BadgeStop
 
@@ -235,6 +238,7 @@ func rebuildTheme() {
 
 	styleBadgeAct = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color(hexBadgeAct)).Padding(0, 1)
 	styleBadgePlan = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color(hexBadgePlan)).Padding(0, 1)
+	styleBadgeAuto = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color(hexBadgeAuto)).Padding(0, 1)
 	styleBadgeYolo = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color(hexBadgeStop)).Padding(0, 1)
 
 	styleStatusBar = lipgloss.NewStyle().Background(cBgBar).Foreground(cFgBar).Padding(0, 1)

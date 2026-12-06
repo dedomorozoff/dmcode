@@ -540,9 +540,15 @@ they disagree.
 {"rules": [
   {"action": "shell", "resource": "git push*",  "effect": "deny"},
   {"action": "edit",  "resource": "*.env",       "effect": "deny"},
-  {"action": "read",  "resource": "secrets/*",   "effect": "deny"}
+  {"action": "read",  "resource": "secrets/*",   "effect": "deny"},
+  {"action": "shell", "resource": "rm *",        "effect": "ask"}
 ]}
 ```
+
+An `effect` is `allow`, `deny` or `ask`. `ask` puts the call to you: the agent
+waits, you see the tool and the exact command, and the turn carries on with your
+answer. It is the middle ground a rule could not express before — not
+"forbidden", not "your problem" — and it works in any mode.
 
 `action` is `read`, `edit`, `shell`, `web`, `subagent` or `ui` (a question, the
 plan, the mode switch — the tools that talk to the user rather than reach
@@ -563,6 +569,10 @@ Three things about how they are applied:
   it and told not to retry — a tool error would invite exactly the retry the
   user just refused. The turn carries on with the model knowing what it may not
   do. A headless run exits `2` if anything was refused, and says so on stderr.
+- **Silence is not consent.** A call that asks and gets no answer — Esc, a
+  cancelled turn, a `-p` run where nobody is watching — does not run. The model
+  is told which of those happened, so it does not go looking for a way around a
+  refusal that was never given.
 
 MCP servers are the gap: their tools arrive through a toolset rather than this
 list, and no rule reaches them yet.
@@ -773,6 +783,11 @@ readable.
   changing anything.
 - **YOLO** — act's reach, with `ask_user` taken away. The agent works to the end
   of the task in one turn and never stops to ask.
+- **AUTO** — act's reach, with `run_command` put to you before it runs. Files
+  are edited freely (an edit is visible in a diff and one `ctrl+z` away); a
+  command is not, so it waits for your yes. `/mode auto` enters it, `/mode act`
+  or `tab` leaves it, and no key lands in it by accident — the mode whose cost
+  is a question per command has to be something you asked for by name.
 
 Plan mode is enforced by withholding the write tools, not by asking the model in
 the prompt. `run_command` is withheld too, because a shell can write a file
@@ -792,6 +807,23 @@ it has a plan it is confident in. The switch lands at the end of that turn — t
 runner cannot be rebuilt underneath a running one — and the conversation carries
 over. It cannot go the other way: returning to plan mode is `Tab`, and that one
 is yours.
+
+### What auto-edit is, and what it is not
+
+`/mode auto` is act mode with one rule added: the shell asks. It is not a
+smaller tool set — the agent can reach everything it reaches in act — and it is
+not yolo with a limiter. It is the permission engine's third verdict, put to
+work: an `ask` rule and the auto-edit posture are the same mechanism, and a rule
+you write outranks the posture for the command it names.
+
+What counts as a question is the tool's class, not the model's wording: `shell`
+is `run_command`, so `git status` asks exactly as `rm -rf build` does. Refusing
+to guess which commands are dangerous is deliberate — a list of "safe" commands
+is a list somebody has to maintain, and the command that is not on it is the
+one that matters. Write an `allow` rule for the commands you run all day.
+
+The question is the same overlay `ask_user` uses, with the command on it, and
+every way of not answering is a *no*.
 
 ### Why yolo is a key and not a command
 
@@ -887,6 +919,7 @@ are kept apart, and the two merges sixteen slots cannot avoid are written down
 | `f1` | the full key and command reference |
 | `tab` | plan / act mode |
 | `shift+tab` | yolo mode on / off (act and plan keep their tools) |
+| `/mode auto` | auto-edit: files freely, a command asks first (`/mode act` leaves) |
 | `esc` | close the dialog, or stop the current turn |
 | `↑` `↓` | prompt history, or the list while `/` or `@` is typed |
 | `@` | name a file: `@` opens the workspace's files, `enter` completes the path |
