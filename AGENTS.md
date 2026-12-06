@@ -1509,6 +1509,13 @@ go build -o dmcode.exe .
 
 Always verify compilation and run `go test ./...` after any code modification.
 
+**Build for another OS once after touching a platform file.** `GOOS=darwin go
+build ./...` takes a second and catches the class of bug a native build cannot:
+a stub in `*_other.go` whose signature drifted from its `*_windows.go` twin
+compiles on Windows and nowhere else. It happened with `winterm.Relaunch`, whose
+non-Windows stub still said `string` where the real one took `[]string` — every
+cross-compile job went red while the local build was green.
+
 **The formatter is versioned, and CI pins a different version from a dev
 machine.** CI reads the Go version out of `go.mod` (1.26.6 today) and runs
 `gofmt -l` with it; a developer with Go 1.27 gets 1.27's `gofmt`, whose alignment
