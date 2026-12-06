@@ -206,7 +206,10 @@ type toolCallMsg struct {
 type toolResMsg struct {
 	name   string
 	output string
-	diff   string
+	// full is the same result rendered without the transcript's caps, and is
+	// empty when nothing was cut. It is what a click on the row shows.
+	full string
+	diff string
 }
 
 // turnDoneMsg ends a turn. timing is what the turn cost, measured on the
@@ -505,6 +508,11 @@ type uiModel struct {
 	// which file is under the pointer", and it is the only copy: the rendered
 	// rows are strings by the time a click arrives.
 	rowRefs []codeRef
+	// clippedResults maps the history index of a tool result the transcript had
+	// to shorten onto both forms of it, so a click can show the rest. Keyed by
+	// index rather than by anything in the line for the reason rowRefs is
+	// positional: the line has been rendered by the time the click arrives.
+	clippedResults map[int]clippedResult
 	// sideRefs is the sidebar's half of the same question: what each row of the
 	// panel stands for, index-aligned with the body sidebarView built. Only the
 	// changed-file rows carry a path; every other row holds a zero ref, which is
@@ -1057,6 +1065,12 @@ func (m *uiModel) chatRelease(msg tea.MouseReleaseMsg) tea.Cmd {
 		if !ok {
 			return nil
 		}
+		if ref.expandable {
+			// A tool result names no line in any file, so it opens itself
+			// rather than a file. The walk into the transcript is left where it
+			// was: expanding a result is not a step through the changes.
+			return m.expandFrom(ref)
+		}
 		// The walk continues from here, so pressing the key after a click steps
 		// on to the next change rather than back to the one already open.
 		m.jumpFrom = i + 1
@@ -1241,6 +1255,15 @@ func (m *uiModel) builtinCommands() []command {
 		}},
 		{name: "changes", desc: fmt.Sprintf("%s (%s)", i18n.T("open the next change in the editor"), jumpKey.Help().Key), run: func(m *uiModel) tea.Cmd {
 			return m.jumpToNextChange()
+		}},
+		{name: "expand", desc: i18n.T("show the rest of the last shortened tool result"), run: func(m *uiModel) tea.Cmd {
+			// The keyboard half of a click on the same row: /mouse can be off,
+			// and a terminal that reports no clicks has no other route to the
+			// lines the transcript left out.
+			if !m.expandLast() {
+				m.statusText = i18n.T("nothing to expand")
+			}
+			return nil
 		}},
 		{name: "stats", desc: i18n.T("how long the last turn took and how full the context is"), run: func(m *uiModel) tea.Cmd {
 			// Printed into the transcript rather than the status bar, for the
@@ -2265,6 +2288,12 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, m.setMode(arg)
 			}
+			if _, ok := commandArg(text, "/expand"); ok {
+				if !m.expandLast() {
+					m.statusText = i18n.T("nothing to expand")
+				}
+				return m, nil
+			}
 			if arg, ok := commandArg(text, "/theme"); ok {
 				return m, m.setTheme(arg)
 			}
@@ -2445,6 +2474,7 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// pre-wrapping here would both double the prefix and measure against a
 		// width that ignores it.
 		m.history = append(m.history, line{kindToolRes, msg.output})
+		m.keepClipped(len(m.history)-1, msg.output, msg.full)
 		if msg.diff != "" {
 			m.history = append(m.history, line{kindDiff, msg.diff})
 		}
@@ -4615,8 +4645,8 @@ func (m *uiModel) startTurn(text string, imgs []imgprev.Attachment) tea.Cmd {
 				case tp.call != nil:
 					p.Send(toolCallMsg{name: tp.call.Name, args: tp.call.Args})
 				case tp.resp != nil:
-					summary, diff := renderToolResponse(tp.resp)
-					p.Send(toolResMsg{name: tp.resp.Name, output: summary, diff: diff})
+					summary, full, diff := renderToolResponseFull(tp.resp)
+					p.Send(toolResMsg{name: tp.resp.Name, output: summary, full: full, diff: diff})
 				}
 			}
 		}

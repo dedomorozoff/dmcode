@@ -59,7 +59,7 @@ func (m *uiModel) codeRefAt(y int) (int, codeRef, bool) {
 		return 0, codeRef{}, false
 	}
 	ref := m.rowRefs[i]
-	return i, ref, ref.ok()
+	return i, ref, ref.clickable()
 }
 
 // refAtPointer is codeRefAt for a mouse position, with the column checked too.

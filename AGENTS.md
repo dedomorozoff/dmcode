@@ -287,6 +287,28 @@ symbol font opens every tool line with a tofu box. `●` and `│` are in both a
 cell. This is not visible in code review and only appears in a picture of the
 frame; it is why the visual pass is done on a rendered PNG as well.
 
+**A result that does not fit says so, and can be opened.** The transcript caps a
+tool result at eighteen lines, and the marker it leaves — `+12 more lines ·
+click to expand` — is a promise, so something has to keep it. Three decisions:
+
+  - **One renderer, two caps.** `renderToolResultLimit` is the only
+    implementation; the transcript calls it with the caps and the click calls it
+    with none. A second renderer for the expanded form would be a second answer
+    to how a result reads, and the two would drift the first time a shape was
+    added.
+  - **Both forms are stored, keyed by history index.** `clippedResults` holds
+    the capped and the whole text for a row that was cut; re-deriving the capped
+    form at click time would be a rendering that could disagree with what the
+    reader is looking at. The index is the same key `rowRefs` uses, and it is
+    why a rewind calls `forgetClipped`: a history that shrinks can grow again
+    over the same indices, and a stale entry there would make a row clickable
+    that has nothing more to show.
+  - **`codeRef.expandable`, not a path.** A clipped row's ref carries the
+    history index and no file, so a click opens the result and leaves the
+    `alt+g` walk alone (it asks `ok()`, which is still about files).
+    `/expand` is the same toggle without a mouse — `/mouse` can be off, and a
+    terminal that reports no clicks has no other route to the rest of a result.
+
 **The editor has no palette of its own.** Its chrome (frame, gutter, status
 band, tree, git marks, diff washes, search hits, selection) draws from
 `internal/theme` like the chat does; the syntax theme stays in

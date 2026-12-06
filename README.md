@@ -857,6 +857,13 @@ and the light one is darker inks that clear 4.5:1 on white, which a mid-tone
 cannot. The choice is remembered in `~/.dmcode/settings.json`, and the change
 repaints the chat, the replies and the editor without a restart.
 
+**A result that does not fit says so, and opens.** A long tool result is cut at
+eighteen lines with a marker that counts what was left out — and the marker is a
+promise, so clicking the row (or `/expand`, when the mouse is off) shows the
+rest, and clicking again puts it back. Both forms come from one renderer with
+two cap settings, and both are kept beside the row, because a second rendering at
+click time is a second chance to disagree with what the reader was looking at.
+
 On a 16-colour terminal the palette is measured rather than hoped at: the pairs
 whose merging would change meaning (two modes, a tool call and a passing check)
 are kept apart, and the two merges sixteen slots cannot avoid are written down

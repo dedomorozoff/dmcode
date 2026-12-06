@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +53,22 @@ const (
 // have asked for. The diff, when there is one, is returned separately because it
 // is rendered as its own colourised block rather than as text.
 func renderToolResponse(fr *genai.FunctionResponse) (summary, diff string) {
+	summary, _, diff = renderToolResponseFull(fr)
+	return summary, diff
+}
+
+// renderToolResponseFull is renderToolResponse with the uncapped text beside the
+// capped one.
+//
+// The transcript caps a result at toolResMaxLines so that one command cannot
+// push the conversation off the screen — but the marker it leaves, "… +12 more
+// lines", is a promise, and until this existed there was no way to keep it. The
+// two renderings come from the same function with the same code, so what a click
+// reveals is the rest of what was shown, not a different formatting of it.
+//
+// full is empty when nothing was cut, which is the common case: a caller stores
+// it only when there is something to expand.
+func renderToolResponseFull(fr *genai.FunctionResponse) (summary, full, diff string) {
 	resp := fr.Response
 	if m := resp; m != nil {
 		if d, ok := m["diff"].(string); ok && d != "" {
@@ -59,13 +76,33 @@ func renderToolResponse(fr *genai.FunctionResponse) (summary, diff string) {
 			resp = cloneWithout(resp, "diff")
 		}
 	}
-	return renderToolResult(resp), diff
+	summary = renderToolResult(resp)
+	whole := renderToolResultUncapped(resp)
+	if whole == summary {
+		whole = ""
+	}
+	return summary, whole, diff
 }
 
 // renderToolResult is renderToolResponse without the FunctionResponse, so the
 // formatting is testable and so a restored session can render the same way
 // without an event in hand.
 func renderToolResult(resp map[string]any) string {
+	return renderToolResultLimit(resp, false)
+}
+
+// renderToolResultUncapped is the same rendering with the caps removed: what the
+// transcript shows when the user asks for the rest of a clipped result.
+func renderToolResultUncapped(resp map[string]any) string {
+	return renderToolResultLimit(resp, true)
+}
+
+// renderToolResultLimit is the one implementation. uncapped turns every cap into
+// "no limit" rather than into a bigger number, so a result of any size renders
+// the same way with and without them — a second renderer would be a second
+// answer to how a result reads.
+func renderToolResultLimit(resp map[string]any, uncapped bool) string {
+	c := caps{uncapped: uncapped}
 	if len(resp) == 0 {
 		return "no output"
 	}
@@ -85,13 +122,13 @@ func renderToolResult(resp map[string]any) string {
 		return lines("removed", str(resp, "removed"))
 
 	case hasAny(resp, "bytes_written"):
-		return writeOrEdit(resp, fmt.Sprintf("wrote %s", pluralBytes(resp)))
+		return writeOrEdit(resp, c, fmt.Sprintf("wrote %s", pluralBytes(resp)))
 
 	case hasAny(resp, "replacements"):
-		return writeOrEdit(resp, fmt.Sprintf("%s in the file", pluralReplacements(resp)))
+		return writeOrEdit(resp, c, fmt.Sprintf("%s in the file", pluralReplacements(resp)))
 
 	case hasAny(resp, "matches"):
-		return paged(resp, "matches", "no matches")
+		return paged(resp, "matches", "no matches", c)
 
 	case hasAll(resp, "map", "root"):
 		// Before glob, and the order is load-bearing: glob answers under "files"
@@ -99,43 +136,43 @@ func renderToolResult(resp map[string]any) string {
 		// count, so whichever is checked first claims the other's result. project_map
 		// goes first because it is the one that also carries a "map", which nothing
 		// else does.
-		return projectMap(resp)
+		return projectMap(resp, c)
 
 	case hasAny(resp, "files"):
-		return paged(resp, "files", "no files")
+		return paged(resp, "files", "no files", c)
 
 	case hasAny(resp, "entries"):
-		return paged(resp, "entries", "nothing here")
+		return paged(resp, "entries", "nothing here", c)
 
 	case hasAll(resp, "content", "total_lines"):
-		return readFile(resp)
+		return readFile(resp, c)
 
 	case hasAny(resp, "url", "content") && hasAny(resp, "content_type", "title", "truncated"):
-		return fetchURL(resp)
+		return fetchURL(resp, c)
 
 	case hasAny(resp, "hits"):
-		return webSearch(resp)
+		return webSearch(resp, c)
 
 	case hasAny(resp, "report"):
-		return subAgent(resp)
+		return subAgent(resp, c)
 
 	case hasAll(resp, "accepted", "applied"):
-		return switchMode(resp)
+		return switchMode(resp, c)
 
 	case hasAny(resp, "plan"):
-		return todoResult(resp)
+		return todoResult(resp, c)
 
 	case hasAny(resp, "handle"):
-		return backgroundCommand(resp)
+		return backgroundCommand(resp, c)
 
 	case hasAny(resp, "result"):
 		// ask_user is the one tool whose result is a bare string.
 		return lines("answered", str(resp, "result"))
 
 	case hasAny(resp, "output"):
-		return outputKey(resp)
+		return outputKey(resp, c)
 	}
-	return generic(resp)
+	return generic(resp, c)
 }
 
 // ---------------------------------------------------------------------------
@@ -146,7 +183,7 @@ func renderToolResult(resp map[string]any) string {
 // return one newline-joined string plus the same five page numbers. What differs
 // is the word for a hit — a match, a file, an entry — and nothing else, so one
 // function renders all three rather than three near-identical copies drifting.
-func paged(resp map[string]any, key, empty string) string {
+func paged(resp map[string]any, key, empty string, c caps) string {
 	body, _ := resp[key].(string)
 	returned, total, truncated := pageNums(resp)
 
@@ -171,7 +208,7 @@ func paged(resp map[string]any, key, empty string) string {
 			head += " — truncated"
 		}
 	}
-	return block(head, body)
+	return c.block(head, body)
 }
 
 // readFile shows the file, because the file is the result. The line count is
@@ -179,7 +216,7 @@ func paged(resp map[string]any, key, empty string) string {
 // whole file, and the range is there so a page of a long file says which part
 // of it this is — the same fact the tool hands the model, shown to the user
 // who is reading the page.
-func readFile(resp map[string]any) string {
+func readFile(resp map[string]any, c caps) string {
 	content, _ := resp["content"].(string)
 	total := intOf(resp, "total_lines")
 	trunc, _ := resp["truncated"].(bool)
@@ -203,20 +240,20 @@ func readFile(resp map[string]any) string {
 			}
 			head = fmt.Sprintf("lines %d–%d of %d", start, last, total)
 		}
-		return block(head, content)
+		return c.block(head, content)
 	default:
-		return block(pluralLines(total), content)
+		return c.block(pluralLines(total), content)
 	}
 }
 
 // fetchURL shows what came back and what kind of thing it was. The content is
 // prose, so it gets the tighter line budget — a page is long before it is
 // interesting.
-func fetchURL(resp map[string]any) string {
+func fetchURL(resp map[string]any, c caps) string {
 	if note := str(resp, "note"); note != "" {
 		// A refusal carries no content, and the note says why. Showing a blank
 		// page under a URL that answered would read as an empty document.
-		return block(str(resp, "title"), note)
+		return c.block(str(resp, "title"), note)
 	}
 	content, _ := resp["content"].(string)
 	head := strings.TrimSpace(str(resp, "title"))
@@ -231,14 +268,14 @@ func fetchURL(resp map[string]any) string {
 	if trunc, _ := resp["truncated"].(bool); trunc {
 		head += "  (cut short)"
 	}
-	return cappedBlock(head, content, toolResHeadCells/2, toolResMaxLines/3)
+	return cappedBlock(head, content, c.cells(toolResHeadCells/2), c.lines(toolResMaxLines/3))
 }
 
 // webSearch renders hits as the list it is: a numbered title and its URL. The
 // snippet is the part a person actually reads, so it goes under the title
 // indented — but only for as many hits as fit, because twenty snippets is a
 // different thing from a search result.
-func webSearch(resp map[string]any) string {
+func webSearch(resp map[string]any, c caps) string {
 	if note := str(resp, "note"); note != "" {
 		return lines(fmt.Sprintf("nothing for %q", str(resp, "query")), note)
 	}
@@ -270,12 +307,12 @@ func webSearch(resp map[string]any) string {
 			b.WriteString("   " + firstLines(s, 2) + "\n")
 		}
 	}
-	return clip(b.String())
+	return c.clip(b.String())
 }
 
 // projectMap shows the map itself, which is the part that answers "what is this
 // project", and the counts beside it rather than instead of it.
-func projectMap(resp map[string]any) string {
+func projectMap(resp map[string]any, c caps) string {
 	tree, _ := resp["map"].(string)
 	head := fmt.Sprintf("%d files, %d directories", intOf(resp, "files"), intOf(resp, "dirs"))
 	if langs := strings.TrimSpace(str(resp, "languages")); langs != "" && langs != "unknown" {
@@ -289,27 +326,27 @@ func projectMap(resp map[string]any) string {
 	} else if trunc, _ := resp["truncated"].(bool); trunc {
 		head += "\n(the tree was cut short)"
 	}
-	return block(head, tree)
+	return c.block(head, tree)
 }
 
 // subAgent shows the report — it is the whole reason for delegating — and counts
 // what it read rather than listing it, because a dozen paths answer a question
 // the reader did not ask.
-func subAgent(resp map[string]any) string {
+func subAgent(resp map[string]any, c caps) string {
 	report, _ := resp["report"].(string)
 	if note := str(resp, "note"); note != "" {
-		return block("the sub-agent reported nothing", note)
+		return c.block("the sub-agent reported nothing", note)
 	}
 	head := ""
 	if files, ok := resp["files_read"].([]any); ok && len(files) > 0 {
 		head = "read " + plural(len(files), "file", "files")
 	}
-	return block(head, report)
+	return c.block(head, report)
 }
 
 // switchMode reports what the agent asked for and whether it happened now or at
 // the end of the turn, because "accepted" without that reads as a refusal.
-func switchMode(resp map[string]any) string {
+func switchMode(resp map[string]any, c caps) string {
 	if reason := str(resp, "reason"); reason != "" {
 		return lines("switch_mode", reason)
 	}
@@ -321,12 +358,12 @@ func switchMode(resp map[string]any) string {
 
 // todo shows the plan, which is already formatted for a reader by the store, and
 // the counts only where a tool reported them.
-func todoResult(resp map[string]any) string {
+func todoResult(resp map[string]any, c caps) string {
 	plan, _ := resp["plan"].(string)
 	if done, total := intOf(resp, "done"), intOf(resp, "total"); total > 0 {
-		return cappedBlock(fmt.Sprintf("%d of %d done", done, total), plan, toolResMaxCells, toolResMaxLines)
+		return cappedBlock(fmt.Sprintf("%d of %d done", done, total), plan, c.cells(toolResMaxCells), c.lines(toolResMaxLines))
 	}
-	return block("", plan)
+	return c.block("", plan)
 }
 
 // backgroundCommand renders a command that was started in the background, and
@@ -335,19 +372,19 @@ func todoResult(resp map[string]any) string {
 // They are one case because they are one shape: a handle, a status, and
 // sometimes an output. The output is the tail of what the command printed,
 // because a build prints thousands of lines and the failure is at the end.
-func backgroundCommand(resp map[string]any) string {
+func backgroundCommand(resp map[string]any, c caps) string {
 	handle := str(resp, "handle")
 	status := str(resp, "status")
 	body, _ := resp["output"].(string)
 	switch status {
 	case "running":
-		return block(fmt.Sprintf("%s — still running", handle), body)
+		return c.block(fmt.Sprintf("%s — still running", handle), body)
 	case "done", "failed", "timed out":
 		head := fmt.Sprintf("%s — %s", handle, status)
 		if code := intOf(resp, "exit_code"); code != 0 && status == "failed" {
 			head = fmt.Sprintf("%s — failed (exit %d)", handle, code)
 		}
-		return block(head, body)
+		return c.block(head, body)
 	default:
 		// The launch itself: a handle and the line it stands for.
 		return lines("started", strings.TrimSpace(handle+" "+str(resp, "command")))
@@ -359,13 +396,13 @@ func backgroundCommand(resp map[string]any) string {
 // run_command's sentinels — cancelled, timed out, failed — are the only place
 // the outcome of a command is stated, so they are pulled out of the output and
 // given a line of their own instead of trailing it.
-func outputKey(resp map[string]any) string {
+func outputKey(resp map[string]any, c caps) string {
 	switch v := resp["output"].(type) {
 	case string:
 		body, outcome := splitCommandOutcome(v)
-		return block(outcome, body)
+		return c.block(outcome, body)
 	case map[string]any:
-		return generic(v)
+		return generic(v, c)
 	case nil:
 		return "no output"
 	default:
@@ -408,7 +445,7 @@ func splitCommandOutcome(out string) (body, outcome string) {
 // writeOrEdit is the shared shape of write_file and edit_file once the diff has
 // been taken out. A no-op edit leaves no diff, and "no change" is the finding —
 // writing it as a success would be reporting a change that did not happen.
-func writeOrEdit(resp map[string]any, head string) string {
+func writeOrEdit(resp map[string]any, c caps, head string) string {
 	if _, ok := resp["diff"]; !ok {
 		return lines(head+" — no change to the file", "")
 	}
@@ -420,7 +457,7 @@ func writeOrEdit(resp map[string]any, head string) string {
 // JSON, and never a bare one-line map, because a reader who has reached the
 // fallback has already lost the tool-specific rendering and is owed whatever can
 // still be read.
-func generic(resp map[string]any) string {
+func generic(resp map[string]any, c caps) string {
 	keys := make([]string, 0, len(resp))
 	for k := range resp {
 		keys = append(keys, k)
@@ -431,7 +468,16 @@ func generic(resp map[string]any) string {
 		switch v := resp[k].(type) {
 		case string:
 			if strings.Contains(v, "\n") {
-				fmt.Fprintf(&b, "%s:\n%s\n", k, firstLines(v, toolResMaxLines-2))
+				// firstLines is a summary, not a renderer: it joins the lines it
+				// keeps onto one row. In the capped form that is what the row above
+				// the marker wants; in the expanded form it would flatten the very
+				// lines the reader asked to see, so the whole value goes in as it
+				// is.
+				if c.uncapped {
+					fmt.Fprintf(&b, "%s:\n%s\n", k, strings.TrimRight(v, "\n"))
+				} else {
+					fmt.Fprintf(&b, "%s:\n%s\n", k, firstLines(v, c.lines(toolResMaxLines-2)))
+				}
 			} else {
 				fmt.Fprintf(&b, "%s: %s\n", k, v)
 			}
@@ -441,7 +487,7 @@ func generic(resp map[string]any) string {
 			fmt.Fprintf(&b, "%s: %v\n", k, v)
 		}
 	}
-	return clip(b.String())
+	return c.clip(b.String())
 }
 
 // ---------------------------------------------------------------------------
@@ -579,8 +625,34 @@ func lines(head, body string) string {
 }
 
 // block puts a header above a payload, clipping the payload to what fits.
-func block(head, body string) string {
-	return cappedBlock(strings.TrimSpace(head), strings.TrimRight(body, "\n"), toolResMaxCells, toolResMaxLines)
+func (c caps) block(head, body string) string {
+	return cappedBlock(strings.TrimSpace(head), strings.TrimRight(body, "\n"), c.cells(toolResMaxCells), c.lines(toolResMaxLines))
+}
+
+// caps is the bound one result is rendered under: the transcript's own, or none
+// at all for the text a click reveals.
+//
+// It is a value rather than a package-level flag because the two renderings are
+// produced in the same call, one after the other, and a flag would make the
+// second answer depend on the order the first happened to run in.
+type caps struct{ uncapped bool }
+
+// cells and lines turn a bound into "no bound" when the caller asked for the
+// whole result. math.MaxInt rather than a big number: clipTo compares against
+// it, and a literal large enough to look like infinity is a number a future
+// result could actually reach.
+func (c caps) cells(n int) int {
+	if c.uncapped {
+		return math.MaxInt
+	}
+	return n
+}
+
+func (c caps) lines(n int) int {
+	if c.uncapped {
+		return math.MaxInt
+	}
+	return n
 }
 
 func cappedBlock(head, body string, maxCells, maxLines int) string {
@@ -626,9 +698,9 @@ func clipTo(s string, maxCells, maxLines int) string {
 	if len(rows) == 0 {
 		// A single line too long is cut, not dropped: "the payload exists and it
 		// does not fit" is information, and an empty box is not.
-		return truncate(strings.Split(s, "\n")[0], maxCells) + fmt.Sprintf("\n… +%d more lines", maxLines)
+		return truncate(strings.Split(s, "\n")[0], maxCells) + fmt.Sprintf("\n… +%d more lines · click to expand", maxLines)
 	}
-	return strings.Join(rows, "\n") + fmt.Sprintf("\n… +%d more lines", cut)
+	return strings.Join(rows, "\n") + fmt.Sprintf("\n… +%d more lines · click to expand", cut)
 }
 
 // cellsOf is the width of the first n lines, counted in terminal cells.
@@ -643,8 +715,8 @@ func cellsOf(s string, n int) int {
 	return total
 }
 
-func clip(s string) string {
-	return clipTo(strings.TrimRight(s, "\n"), toolResMaxCells, toolResMaxLines)
+func (c caps) clip(s string) string {
+	return clipTo(strings.TrimRight(s, "\n"), c.cells(toolResMaxCells), c.lines(toolResMaxLines))
 }
 
 func firstLines(s string, n int) string {

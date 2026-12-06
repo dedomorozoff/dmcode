@@ -146,6 +146,9 @@ func (m *uiModel) rewindConversation() bool {
 	// staying on screen describing a turn that no longer exists.
 	if mark.idx <= len(m.history) {
 		m.history = m.history[:mark.idx]
+		// The turn that was just cut took its results with it, and the next
+		// turn writes into the indices they left behind.
+		m.forgetClipped(mark.idx)
 	}
 	// The walk into the transcript starts again, because the rows it was counting
 	// are not all there any more.
@@ -275,6 +278,8 @@ func (m *uiModel) dropLastPrompt(text string) {
 // two is how a user loses a transcript they meant to keep.
 func (m *uiModel) clearScreen() {
 	m.history = nil
+	// The expandable results were addresses in the history that has just gone.
+	m.clippedResults = nil
 	m.historyDirty = true
 	m.followVP()
 }
@@ -328,6 +333,9 @@ func (m *uiModel) newSession(title string) {
 	if prev != "" && prev != m.sessionID {
 		label = i18n.T("new session") + " — " + prev + " " + i18n.T("is kept, see /sessions")
 	}
+	// A new conversation is a new transcript, and the indices the clipped
+	// results were keyed by mean rows that no longer exist.
+	m.clippedResults = nil
 	m.history = append(m.history, line{kindSys, label})
 	m.historyDirty = true
 	// Dropping the attachments empties the pending strip, and the rows it held go
@@ -378,6 +386,9 @@ func (m *uiModel) switchSession(id string) {
 	if m.ed != nil {
 		m.ed.CloseAllTabs()
 	}
+	// Another conversation's transcript follows this line, and an index from the
+	// previous one would point into it.
+	m.clippedResults = nil
 	m.history = append(m.history, line{kindSys, i18n.T("switched session from ") + prev})
 	m.summariseSession(id)
 	m.statusText = i18n.T("session: ") + id
@@ -458,8 +469,13 @@ func (m *uiModel) printTurn(t memsession.Turn) {
 			if e.Result == nil {
 				continue
 			}
-			summary, diff := renderToolResponse(e.Result)
+			summary, full, diff := renderToolResponseFull(e.Result)
 			m.history = append(m.history, line{kindToolRes, summary})
+			// A restored result is expandable for the same reason a live one is:
+			// the marker it carries promises the rest, and the raw response is
+			// right here — a resumed session that could not keep that promise
+			// would make the feature depend on having watched the turn happen.
+			m.keepClipped(len(m.history)-1, summary, full)
 			if diff != "" {
 				m.history = append(m.history, line{kindDiff, diff})
 			}

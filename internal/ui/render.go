@@ -145,7 +145,16 @@ type codeRef struct {
 	// position at all: a block's header, the tail of a capped block, or any
 	// history line that is not a change.
 	line int
+	// expand is the history index of a clipped tool result this row opens, and
+	// expandable says whether it means anything at all — index 0 is a real row,
+	// so the zero value of the int cannot stand for "none" the way line's does.
+	expand     int
+	expandable bool
 }
+
+// clickable reports whether a click on this row has something to do: open a file
+// at a line, or show the rest of a tool result.
+func (r codeRef) clickable() bool { return r.ok() || r.expandable }
 
 // ok reports whether the ref names a place a jump could actually go.
 func (r codeRef) ok() bool { return r.path != "" && r.line > 0 }
@@ -625,6 +634,14 @@ func (m *uiModel) renderHistory() string {
 				m.cachedRows = append(m.cachedRows, entry)
 			}
 		}
+		// A result the transcript had to shorten carries the way back to the rest
+		// of it on every row it occupies, not only on the one that says "+N more
+		// lines": the wrapped rows above the marker are the same result, and a
+		// reader who clicks one of them means the same thing.
+		expandRef := codeRef{}
+		if _, ok := m.clippedResults[i]; ok {
+			expandRef = codeRef{expand: i, expandable: true}
+		}
 		// An image preview brings its own left margin, painted in the picture's
 		// background: adding chatIndent on top of it would put a stripe of the
 		// terminal's own background down the side of the picture, which reads as a
@@ -638,7 +655,11 @@ func (m *uiModel) renderHistory() string {
 			} else {
 				b.WriteString(margin + r + "\n")
 			}
-			m.rowRefs = append(m.rowRefs, rr.at(j))
+			ref := rr.at(j)
+			if expandRef.expandable {
+				ref = expandRef
+			}
+			m.rowRefs = append(m.rowRefs, ref)
 			lastRowBlank = strings.TrimSpace(ansi.Strip(r)) == ""
 		}
 		if len(rr.rows) == 0 {
