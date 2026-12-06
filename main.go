@@ -41,6 +41,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/tools"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 	"github.com/dedomorozoff/dmcode/internal/ui"
+	"github.com/dedomorozoff/dmcode/internal/winterm"
 	"google.golang.org/adk/v2/tool"
 )
 
@@ -78,10 +79,19 @@ func subNotifier(ev dmagent.SubEvent) {
 }
 
 func main() {
+	// The arguments as the user typed them, before `-s` is taken out of
+	// os.Args further down: a session that moves itself into another terminal
+	// must carry the same command line, or `-s` would be lost on the way.
+	args := os.Args
 	// "dmcode editor [dir | files...]" is the same door as -e, spelled the way
 	// dmed spelled it, so old muscle memory and old scripts keep working.
-	if len(os.Args) > 1 && os.Args[1] == "editor" {
-		if err := runEditor(os.Args[2:]); err != nil {
+	if len(args) > 1 && args[1] == "editor" {
+		if winterm.Relaunch(args, true) {
+			return
+		}
+		restoreConsole := winterm.UTF8Console()
+		defer restoreConsole()
+		if err := runEditor(args[2:]); err != nil {
 			fail(err)
 		}
 		return
@@ -125,11 +135,26 @@ func main() {
 		}
 	}
 	if *edit {
+		if winterm.Relaunch(args, true) {
+			return
+		}
+		restoreConsole := winterm.UTF8Console()
+		defer restoreConsole()
 		if err := runEditor(flag.Args()); err != nil {
 			fail(err)
 		}
 		return
 	}
+	// A session is about to draw, and the console it was started from may not be
+	// able to: see internal/winterm. The relaunch is asked for only after the
+	// flags have parsed, so `-h` and a typo print where the user is looking.
+	if winterm.Relaunch(args, *printPrompt == "" && !*showVersion) {
+		return
+	}
+	// A classic console reads this program's UTF-8 as its own code page until it
+	// is told otherwise; Windows Terminal does not need telling.
+	restoreConsole := winterm.UTF8Console()
+	defer restoreConsole()
 	if err := run(runOptions{
 		dir:      *dir,
 		resume:   want,

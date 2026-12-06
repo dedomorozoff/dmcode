@@ -47,6 +47,16 @@ Then just run it:
 dmcode
 ```
 
+**On Windows**, a double-clicked `dmcode.exe` hands the session to Windows
+Terminal when it is installed. The classic console decodes the program's UTF-8 by
+its own code page — `█` arrives as two or three letters — and the font it draws
+with was picked for cmd, which has no reason to include the marks this interface
+uses. `DMCODE_NO_WT=1` keeps the session in the console it was started from, which
+is then switched to the UTF-8 code page and switched back on exit. A pipe is
+never relaunched, so `-p`, a script and `dmcode | tee log` behave as they always
+did; neither is a terminal that already speaks UTF-8 (Windows Terminal, VS Code,
+ConEmu, mintty), nor a command line that prints and exits.
+
 ## The provider finds itself
 
 No key required. On startup dmCode looks for an endpoint that actually answers,

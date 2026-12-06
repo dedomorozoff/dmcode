@@ -211,6 +211,10 @@
     because the answer is entirely platform-specific — a Windows screenshot is a
     DIB, a macOS one a file URL, a Linux one an image URI from whichever tool owns
     the selection — and nothing about that belongs in the TUI.
+  - `internal/winterm`: whether a Windows session should move itself into Windows
+    Terminal before it draws, and the code page fix for when it cannot. The
+    decision is a pure function of the environment; the syscalls are twelve lines
+    around it.
 
 ### Mouse selection
 
@@ -271,6 +275,48 @@ it is the one target on screen. A test that hard-codes an SGR instead of asking
 the style fails the next time the palette is tuned — `sgrPrefix` and
 `backgroundSGR` in `theme_test.go` are how a test says "this row is dimmed"
 without naming the pigment.
+
+### The Windows console
+
+`internal/winterm`. A Windows build started by double-clicking `dmcode.exe` used
+to open in the classic console, where this interface is unreadable: conhost decodes
+the program's UTF-8 bytes by the console code page (866 on a Russian Windows, 437
+on an English one), so each block glyph of the logo arrives as two or three
+letters, and the font it draws with was chosen for cmd, which has no reason to hold
+the marks the interface uses. Windows Terminal is Unicode-native and ships with
+Windows 11, so the session hands itself over before it draws anything.
+
+Four decisions:
+
+- **The decision is a pure function; the act is twelve lines of syscall.**
+  `Decide(Options) Decision` reads only what the environment says — interactive or
+  not, a console or not, the `DMCODE_NO_WT` / `WT_SESSION` / `TERM_PROGRAM` /
+  `ConEmuANSI` / `ANSICON` / `DMCODE_RELAUNCHED` markers, the path to `wt.exe` — so
+  `winterm_test.go` covers every rule on any OS, and only `Relaunch`, `isConsole`,
+  `findWt` and `spawn` are Windows-only.
+- **`DMCODE_RELAUNCHED` is set on the child and checked before the move.** Without
+  it, a Windows Terminal that did not set `WT_SESSION` — an older build, a stripped
+  environment — would be handed the session on every start, and the window count
+  would grow without bound.
+- **The command line is carried over, never rebuilt.** `wt -d <cwd> <exe> <args…>`
+  treats the first non-option token as the command and everything after it as that
+  command's line, so `-s`, `-C` and a prompt with spaces arrive exactly as typed.
+  Re-quoting them through a shell would be a second parser and a new class of bug;
+  `main` snapshots `os.Args` before `-s` is taken out of it, which is why `-s`
+  survives the move that `takeResumeFlag` would otherwise have eaten.
+- **The code page is the fallback, and it is put back.** With no Windows Terminal,
+  or with `DMCODE_NO_WT`, the console is switched to UTF-8 and restored on exit —
+  the code page belongs to the window, so leaving it at 65001 would garble the next
+  legacy program the user runs in that shell. `-p` and `--version` are never
+  relaunched (a window that closes by itself would eat the answer, and the exit code
+  would come from the launcher), and neither is a pipe, a pty, or a console that is
+  already Windows Terminal.
+
+Verified against the real `wt.exe`: `wt -d <dir> cmd /c …` writes its file into
+that directory, and `spawn` — `DETACHED_PROCESS`, `HideWindow`, the marker in the
+child's environment — starts that app-execution alias and outlives the caller. Not
+verified: the positive half of `isConsole` (this machine's test shell has no
+console), and therefore a real double-click handover.
 
 ### The rhythm of the transcript
 
