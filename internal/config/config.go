@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -252,19 +254,124 @@ func ListModels(p Provider) ([]string, error) {
 // Best-effort by construction: the meter and the compaction threshold both have
 // a table fallback, so a probe that fails must not fail the call.
 func ModelContext(baseURL, apiKey, model string) int {
+	return ModelContextTimeout(baseURL, apiKey, model, 5*time.Second)
+}
+
+// ModelContextTimeout is ModelContext with a caller-chosen deadline, for
+// start-up paths that must not hang on a configured endpoint that is not
+// answering.
+func ModelContextTimeout(baseURL, apiKey, model string, timeout time.Duration) int {
 	if model == "" {
 		return 0
 	}
-	served, err := fetchServedModels(baseURL, apiKey, 5*time.Second)
-	if err != nil {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	served, err := fetchServedModels(baseURL, apiKey, timeout)
+	if err == nil {
+		for _, m := range served {
+			if m.ID == model {
+				if m.Context > 0 {
+					return m.Context
+				}
+				break
+			}
+		}
+		// A server serving one model is unambiguous even when the configured
+		// alias differs from the id it reports — common with local GGUF files.
+		// Only a positively stated window is taken; silence is still unknown.
+		if len(served) == 1 && served[0].Context > 0 {
+			return served[0].Context
+		}
+	}
+	return probeLocalContext(baseURL, model, timeout)
+}
+
+// probeLocalContext asks local servers that do not report their running
+// context in /v1/models. llama.cpp exposes it on /props under
+// default_generation_settings.n_ctx; Ollama's /api/ps may carry context_length
+// for the loaded model. Both are best effort: a server that does not answer
+// these routes leaves the window unknown.
+//
+// Only loopback hosts are asked. Remote gateways are not expected to speak
+// either protocol, and two speculative requests on every remote start-up would
+// cost latency for no information.
+func probeLocalContext(baseURL, model string, timeout time.Duration) int {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" || !isLoopbackHost(u.Hostname()) {
 		return 0
 	}
-	for _, m := range served {
-		if m.ID == model {
-			return m.Context
+	if timeout > 1500*time.Millisecond {
+		timeout = 1500 * time.Millisecond
+	}
+	client := Client(timeout)
+	origin := u.Scheme + "://" + u.Host
+
+	var props struct {
+		DefaultGenerationSettings struct {
+			NCtx int `json:"n_ctx"`
+		} `json:"default_generation_settings"`
+		NCtx int `json:"n_ctx"`
+	}
+	if fetchLocalJSON(client, origin+"/props", &props) {
+		if props.DefaultGenerationSettings.NCtx > 0 {
+			return props.DefaultGenerationSettings.NCtx
+		}
+		if props.NCtx > 0 {
+			return props.NCtx
+		}
+	}
+
+	var ps struct {
+		Models []struct {
+			Name          string `json:"name"`
+			Model         string `json:"model"`
+			ContextLength int    `json:"context_length"`
+		} `json:"models"`
+	}
+	if fetchLocalJSON(client, origin+"/api/ps", &ps) {
+		best := 0
+		for _, m := range ps.Models {
+			if m.ContextLength <= 0 {
+				continue
+			}
+			if m.Name == model || m.Model == model {
+				return m.ContextLength
+			}
+			if len(ps.Models) == 1 {
+				best = m.ContextLength
+			}
+		}
+		if best > 0 {
+			return best
 		}
 	}
 	return 0
+}
+
+func fetchLocalJSON(client *http.Client, rawurl string, out any) bool {
+	req, err := http.NewRequest(http.MethodGet, rawurl, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out) == nil
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || h == "0.0.0.0" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // servedModel is one entry of an OpenAI-compatible /v1/models listing, with the

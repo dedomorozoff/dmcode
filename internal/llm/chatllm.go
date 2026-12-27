@@ -423,6 +423,11 @@ type chatModel struct {
 	APIKey  string
 	name    string
 	client  *http.Client
+	// contextWindow is the window the endpoint reported for this model. Zero
+	// means the endpoint was silent, and the name table is the fallback — the
+	// table is only a guess, so the endpoint's own number must win whenever it
+	// exists (a local llama-server's -c is often far below what the name says).
+	contextWindow int
 	// reasoningEffort is sent as the OpenAI `reasoning_effort` field when set.
 	// Reasoning models burn the output budget on their analysis channel before
 	// the tool call starts, which on a capped endpoint truncates the call's
@@ -458,6 +463,15 @@ func NewChatModel(BaseURL, APIKey, name string) *chatModel {
 // been seen to work.
 func (m *chatModel) setReasoningEffort(e string) {
 	m.reasoningEffort = e
+}
+
+// setContextWindow records the endpoint's own context size. A positive value
+// overrides the name-to-tokens table for both the output budget and the
+// pre-flight prompt check.
+func (m *chatModel) setContextWindow(n int) {
+	if n > 0 {
+		m.contextWindow = n
+	}
 }
 
 func (m *chatModel) Name() string { return m.name }
@@ -514,7 +528,41 @@ func (m *chatModel) buildChatRequest(req *model.LLMRequest, stream bool) (chatRe
 }
 
 func (m *chatModel) doRequest(ctx context.Context, body chatRequest) (*http.Response, error) {
-	body.MaxOutputTokens = m.outputBudget(body.MaxOutputTokens)
+	requested := body.MaxOutputTokens
+	body.MaxOutputTokens = m.outputBudget(requested)
+	// The budget is ours to leave room for the prompt. Halving the window is
+	// not enough: on a 16k local window the system prompt plus tool schemas can
+	// easily take 6–10k, and a 8k answer would make the very first turn fail
+	// with "exceeds the available context size" even though the conversation
+	// is empty. A caller-chosen budget is left alone — the tool probe and the
+	// truncation re-ask set theirs deliberately.
+	if requested == 0 && body.MaxOutputTokens > 0 {
+		if window := m.window(); window > 0 {
+			// On a small local window the agent instruction plus twenty-nine
+			// tool schemas can exceed the whole window before the user has
+			// typed anything. Dropping the least useful instruments until
+			// there is room for an answer is better than failing the first
+			// message; the model only ever sees the tools it is given.
+			const minAnswer = 1024
+			for len(body.Tools) > 0 && estimateChatRequest(body)+minAnswer > window {
+				i := leastUseful(body.Tools)
+				body.Tools = append(body.Tools[:i:i], body.Tools[i+1:]...)
+			}
+			prompt := estimateChatRequest(body)
+			if prompt+64 > window {
+				msg := fmt.Sprintf("request (%d tokens) exceeds the available context size (%d tokens)", prompt, window)
+				base := &providerError{err: errors.New(msg), status: http.StatusBadRequest, reason: failHTTP}
+				return nil, &ContextExceededError{providerError: *base, Numbers: []int{prompt, window}}
+			}
+			room := window - prompt - 256
+			if room < 1 {
+				room = 1
+			}
+			if body.MaxOutputTokens > room {
+				body.MaxOutputTokens = room
+			}
+		}
+	}
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("dmcode: не удалось собрать тело запроса: %w", err)
@@ -562,20 +610,24 @@ const defaultOutputTokens = 16384
 //   - It is applied here rather than in buildChatRequest because that function's
 //     output is what reAskable inspects. Filling the budget in there would make
 //     every request look deliberately budgeted and silently disable the re-ask.
-//   - A model whose window is known has the budget halved at most. Most
-//     endpoints count the answer against the same window as the prompt, so a
-//     16k answer on an 8k model is a request that fails before it starts — the
-//     fix for a cut answer must not introduce the length error it prevents.
-//   - A model this build does not recognise gets no budget at all, and the
-//     endpoint's default stands. Inventing a ceiling for a window we do not know
-//     is the same guess compaction is refused for, and here it can fail the very
-//     first request; DMCODE_CONTEXT is the escape hatch, since naming the window
-//     turns it back on.
+//   - A model whose window is known has the budget halved at most, and then
+//     works down to what is left after the prompt. Most endpoints count the
+//     answer against the same window as the prompt, so a 16k answer on an 8k
+//     model is a request that fails before it starts — the fix for a cut answer
+//     must not introduce the length error it prevents.
+//   - The endpoint's own reported window beats the name table. A local model
+//     called "qwen…" may run with -c 8192 while the table guesses 32k; using
+//     the guess is how the first prompt ends in "context exceeded".
+//   - A model whose window is unknown gets no budget at all, and the endpoint's
+//     default stands. Inventing a ceiling for a window we do not know is the
+//     same guess compaction is refused for, and here it can fail the very first
+//     request; DMCODE_CONTEXT is the escape hatch, since naming the window turns
+//     it back on.
 func (m *chatModel) outputBudget(requested int) int {
 	if requested > 0 {
 		return requested
 	}
-	window := config.ContextWindow(m.name)
+	window := m.window()
 	if window <= 0 {
 		return 0
 	}
@@ -590,6 +642,57 @@ func (m *chatModel) outputBudget(requested int) int {
 		budget = 1
 	}
 	return budget
+}
+
+// window is the context size this model will be judged against: the endpoint's
+// own figure when one was reported, the name table otherwise.
+func (m *chatModel) window() int {
+	if m.contextWindow > 0 {
+		return m.contextWindow
+	}
+	return config.ContextWindow(m.name)
+}
+
+// estimateChatRequest approximates the prompt size in tokens before the
+// request is sent. It is deliberately conservative (ASCII at three characters
+// per token, every non-ASCII rune as a token): JSON schemas tokenise worse than
+// prose, and overestimating costs a little generation room while
+// underestimating reproduces the first-turn context failure this exists to
+// prevent. Images count as a fixed vision cost rather than the megabytes of
+// base64 they occupy on the wire.
+func estimateChatRequest(body chatRequest) int {
+	tokens := 64
+	for _, msg := range body.Messages {
+		tokens += 8 + estimateText(msg.Text()) + estimateText(msg.ToolCallID) + estimateText(msg.Name)
+		for _, tc := range msg.ToolCalls {
+			tokens += 8 + estimateText(tc.Function.Name) + estimateText(tc.Function.Arguments)
+		}
+		if parts, ok := msg.Content.([]chatContentPart); ok {
+			for _, p := range parts {
+				if p.ImageURL != nil {
+					tokens += 1600
+				}
+			}
+		}
+	}
+	if len(body.Tools) > 0 {
+		if raw, err := json.Marshal(body.Tools); err == nil {
+			tokens += estimateText(string(raw))
+		}
+	}
+	return tokens
+}
+
+func estimateText(s string) int {
+	ascii, other := 0, 0
+	for _, r := range s {
+		if r < 128 {
+			ascii++
+		} else {
+			other++
+		}
+	}
+	return ascii/3 + other
 }
 
 // Why a call failed, in the terms the failover layer needs. The rendered
@@ -647,6 +750,13 @@ func (e *providerError) retryable() bool {
 // provider being down — and the provider is fine. The message therefore names
 // the proxy and the way out, which is the only part of it that can be acted on.
 func transportError(BaseURL string, err error) error {
+	// A context window refused before the request ever left is a property of
+	// the request, not a transport failure: wrapping it as one would ask the
+	// failover pool to try the same oversized prompt on the next host.
+	var ce *ContextExceededError
+	if errors.As(err, &ce) {
+		return ce
+	}
 	if addr, ok := proxyDialFailure(err); ok {
 		return &providerError{
 			err: fmt.Errorf("dmcode: the proxy %s is not answering (%v) — turn it off with /proxy off, or start it. %s itself may be fine",

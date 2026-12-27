@@ -3,9 +3,11 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"google.golang.org/adk/v2/model"
@@ -136,6 +138,125 @@ func TestACallersOwnBudgetIsNotOverridden(t *testing.T) {
 	m := NewChatModel("http://example.invalid/v1", "", "gpt-4o")
 	if got := m.outputBudget(64); got != 64 {
 		t.Errorf("outputBudget(64) = %d, want 64", got)
+	}
+}
+
+// A local model called "qwen..." runs with whatever -c its server was started
+// with, not the 32768 the name table guesses. The endpoint's figure must win,
+// otherwise max_tokens alone fills the real window and the first prompt fails.
+func TestTheEndpointContextBeatsTheNameTable(t *testing.T) {
+	m := NewChatModel("http://example.invalid/v1", "", "qwen2.5-coder:7b")
+	if got := m.outputBudget(0); got != 16_384 {
+		t.Fatalf("before the endpoint speaks: budget = %d, want half of the 32k name-table guess", got)
+	}
+	m.setContextWindow(16_384)
+	if got := m.outputBudget(0); got != 8192 {
+		t.Errorf("with an endpoint-reported 16k window: budget = %d, want 8192", got)
+	}
+}
+
+// Halving the window is not enough when the system prompt and tool schemas
+// already occupy most of it. The budget has to leave room for the actual
+// prompt, or an 8k local model fails on the very first message.
+func TestTheBudgetLeavesRoomForThePrompt(t *testing.T) {
+	srv, body := bodyCapturingServer(t)
+	m := NewChatModel(srv.URL, "", "qwen2.5-coder:7b")
+	m.setContextWindow(8192)
+	long := strings.Repeat("a", 18000) // ~6000 estimated tokens, plus framing
+	for range m.GenerateContent(context.Background(), &model.LLMRequest{
+		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "q"}}}},
+		Config: &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: long}}},
+		},
+	}, true) {
+	}
+	got, ok := maxTokensFrom(t, body)
+	if !ok {
+		t.Fatalf("no max_tokens was sent: %v", *body)
+	}
+	if got <= 0 || got > 2000 {
+		t.Errorf("max_tokens = %d; an 8192 window with a ~6000-token estimate leaves under 2000 for the answer", got)
+	}
+}
+
+// A prompt that cannot fit the window must be refused before the request is
+// sent, and recognised as a context error so the restart offer can appear.
+func TestAPromptLargerThanTheWindowIsRefusedBeforeTheRequest(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	m := NewChatModel(srv.URL, "", "qwen2.5-coder:7b")
+	m.setContextWindow(4096)
+	var gotErr error
+	for _, err := range m.GenerateContent(context.Background(), &model.LLMRequest{
+		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "q"}}}},
+		Config: &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: strings.Repeat("a", 24000)}}},
+		},
+	}, true) {
+		if err != nil {
+			gotErr = err
+		}
+	}
+	var ce *ContextExceededError
+	if !errors.As(gotErr, &ce) {
+		t.Fatalf("error = %v, want *ContextExceededError", gotErr)
+	}
+	if calls != 0 {
+		t.Errorf("the request reached the server %d times despite a prompt larger than the window", calls)
+	}
+	if ce.SuggestedContext() < 12288 {
+		t.Errorf("SuggestedContext = %d, want at least 12288", ce.SuggestedContext())
+	}
+}
+
+// An attached picture travels as megabytes of base64, but the model is charged
+// a fixed vision cost for it. Counting the base64 as prompt text would make a
+// single screenshot look like a context overflow and fail a turn the endpoint
+// would have accepted.
+func TestAnImageIsNotEstimatedAsBase64Text(t *testing.T) {
+	body := chatRequest{Messages: []chatMessage{{
+		Role: "user",
+		Content: []chatContentPart{
+			{Type: "text", Text: "look"},
+			{Type: "image_url", ImageURL: &chatImageURL{
+				URL: "data:image/png;base64," + strings.Repeat("A", 2_000_000),
+			}},
+		},
+	}}}
+	got := estimateChatRequest(body)
+	if got >= 10_000 {
+		t.Errorf("estimate = %d; the base64 image was counted as text", got)
+	}
+	if got < 1600 {
+		t.Errorf("estimate = %d; the image's fixed vision cost is missing", got)
+	}
+}
+
+// A caller-chosen max_tokens is sent unchanged and bypasses the pre-flight
+// prompt check: the tool probe asks for 64 on purpose, and the truncation
+// re-ask already worked out its own budget.
+func TestACallersBudgetBypassesThePreflightCheck(t *testing.T) {
+	srv, body := bodyCapturingServer(t)
+	m := NewChatModel(srv.URL, "", "qwen2.5-coder:7b")
+	m.setContextWindow(4096)
+	for range m.GenerateContent(context.Background(), &model.LLMRequest{
+		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "q"}}}},
+		Config: &genai.GenerateContentConfig{
+			MaxOutputTokens:   64,
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: strings.Repeat("a", 24000)}}},
+		},
+	}, true) {
+	}
+	got, ok := maxTokensFrom(t, body)
+	if !ok || got != 64 {
+		t.Errorf("max_tokens = %d (present=%v), want the caller's 64 sent unchanged", got, ok)
 	}
 }
 

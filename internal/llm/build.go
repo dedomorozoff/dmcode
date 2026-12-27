@@ -17,6 +17,7 @@ func BuildLLM(ctx context.Context, p config.Provider) (model.LLM, error) {
 	if p.Wire() == config.APIChat {
 		cm := NewChatModel(p.BaseURL, p.APIKey, p.Model)
 		cm.setReasoningEffort(p.Reasoning)
+		cm.setContextWindow(p.Context)
 		return cm, nil
 	}
 	om, err := openaimodel.NewModel(ctx, p.Model, &openaimodel.ClientConfig{

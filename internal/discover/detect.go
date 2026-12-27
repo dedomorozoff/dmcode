@@ -5,6 +5,7 @@ package discover
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
@@ -115,11 +116,18 @@ func DetectProviders() (Session, error) {
 	// into .env. DMCODE_API=chat forces the /chat/completions wire for
 	// endpoints that speak both, or that only speak chat.
 	if BaseURL != "" {
+		model := config.OrDefaultModel(modelName)
 		return Session{Pool: []config.Provider{{
 			BaseURL: BaseURL,
 			APIKey:  APIKey,
-			Model:   config.OrDefaultModel(modelName),
+			Model:   model,
 			API:     config.EnvAPI(),
+			// Ask the endpoint that enforces the limit. A configured local
+			// llama-server or vLLM knows its own -c / max-model-len; guessing
+			// 32k from the model name is how the first prompt fails on a 4k or
+			// 16k window. Short deadline: startup must not wait long on a
+			// configured endpoint that is down.
+			Context: config.ModelContextTimeout(BaseURL, APIKey, model, 2*time.Second),
 			Label:   i18n.T("OpenAI-compatible"),
 		}}}, nil
 	}
@@ -176,5 +184,8 @@ func DetectProviders() (Session, error) {
 		return Session{}, fmt.Errorf("no provider configured — %s", config.FreeProviderHint())
 	}
 
+	if p.BaseURL != "" {
+		p.Context = config.ModelContextTimeout(p.BaseURL, p.APIKey, p.Model, 2*time.Second)
+	}
 	return Session{Pool: []config.Provider{p}}, nil
 }

@@ -314,6 +314,16 @@ type ggufReadyMsg struct {
 	err  error
 }
 
+// providerContextMsg reports the context window an endpoint stated for the
+// provider a /setup choice just installed. It arrives after the runner was
+// rebuilt with the name-table guess, so the window (and the compaction
+// threshold built from it) can be corrected without blocking the event loop on
+// an HTTP probe.
+type providerContextMsg struct {
+	prov    config.Provider
+	context int
+}
+
 // failoverMsg announces that a turn moved to another endpoint. It is a message
 // rather than a direct history append because the switch happens on the turn
 // goroutine, and only Update may touch the transcript.
@@ -2540,6 +2550,9 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ggufReadyMsg:
 		cmd := m.handleGGUFReady(msg)
 		return m, cmd
+	case providerContextMsg:
+		cmd := m.handleProviderContext(msg)
+		return m, cmd
 	case modelSwitchedMsg:
 		if msg.err != nil {
 			m.history = append(m.history, line{kindErr, "Model: " + msg.err.Error()})
@@ -4331,6 +4344,11 @@ func (m *uiModel) commitSetup(opt config.SetupOption, vars map[string]string) te
 		p.APIKey = vars[opt.EnvKey]
 	}
 	m.prov = p
+	// The pool follows, for the same reason a GGUF model does: a mode switch or
+	// /cd rebuilds the runner from m.pool, and a stale head would put the
+	// session back on the endpoint /setup just replaced. It also lets the
+	// background context probe update the pool entry that the next rebuild uses.
+	m.pool = replaceProvider(m.pool, p)
 	m.setup.reset()
 	m.statusText = i18n.T("provider: ") + p.Label
 	m.history = append(m.history, line{kindSys, i18n.T("provider saved to ~/.dmcode/settings.json")})
@@ -4348,7 +4366,49 @@ func (m *uiModel) commitSetup(opt config.SetupOption, vars map[string]string) te
 		m.history = append(m.history, line{kindErr, "could not save settings: " + serr.Error()})
 	}
 
-	return m.rebuildRunnerFor(p)
+	return tea.Batch(m.rebuildRunnerFor(p), m.probeContextCmd(p))
+}
+
+// probeContextCmd asks an endpoint that just became active how large its
+// window really is. It runs off the event loop because an endpoint that is
+// slow to answer /models must not freeze the interface, and it is a no-op for
+// the tests and GGUF path that already carry the number.
+func (m *uiModel) probeContextCmd(p config.Provider) tea.Cmd {
+	if p.BaseURL == "" || p.Model == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		return providerContextMsg{
+			prov:    p,
+			context: config.ModelContextTimeout(p.BaseURL, p.APIKey, p.Model, 2*time.Second),
+		}
+	}
+}
+
+// handleProviderContext applies the probed window only if the user is still on
+// the same endpoint and model. A stale answer from a provider that was swapped
+// away in the meantime must not rewrite the new provider's threshold.
+func (m *uiModel) handleProviderContext(msg providerContextMsg) tea.Cmd {
+	if msg.context <= 0 {
+		return nil
+	}
+	if m.prov.BaseURL != msg.prov.BaseURL || m.prov.Model != msg.prov.Model {
+		return nil
+	}
+	if m.prov.Context == msg.context {
+		return nil
+	}
+	m.prov.Context = msg.context
+	for i := range m.pool {
+		if m.pool[i].BaseURL == msg.prov.BaseURL && m.pool[i].Model == msg.prov.Model {
+			m.pool[i].Context = msg.context
+		}
+	}
+	m.applyWindow(m.prov)
+	if m.busy {
+		return nil
+	}
+	return m.rebuildRunnerFor(m.prov)
 }
 
 // setupLabel names a wizard option for the sidebar, where the provider is shown.

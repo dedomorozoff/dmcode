@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // The window is what the context meter and the compaction threshold are both
@@ -112,6 +113,39 @@ func TestModelContextReadsLlamaCppMeta(t *testing.T) {
 	}
 	if got := ModelContext(srv.URL, "", "train-only"); got != 32_768 {
 		t.Errorf("ModelContext(train-only) = %d, want 32768 (the training cap)", got)
+	}
+}
+
+// A local llama.cpp server that omits meta on /v1/models still exposes the
+// slot context on /props. Reading it is what stops a 16k server from being
+// treated as the 32k the model name suggests.
+func TestModelContextFallsBackToLlamaCppProps(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/models", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"local-model"}]}`)
+	})
+	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"default_generation_settings":{"n_ctx":8192}}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	if got := ModelContextTimeout(srv.URL, "", "local-model", time.Second); got != 8192 {
+		t.Errorf("ModelContextTimeout via /props = %d, want 8192", got)
+	}
+}
+
+// A configured alias often differs from the id a local server reports (a GGUF
+// path-derived name versus what llama-server serves). One served model is not
+// ambiguous: take the window it stated.
+func TestModelContextAcceptsTheOnlyServedModel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"real-id","meta":{"n_ctx":16384,"n_ctx_train":131072}}]}`)
+	}))
+	defer srv.Close()
+
+	if got := ModelContext(srv.URL, "", "qwen.gguf"); got != 16_384 {
+		t.Errorf("ModelContext with one served model = %d, want 16384", got)
 	}
 }
 

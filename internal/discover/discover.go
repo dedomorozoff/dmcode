@@ -231,6 +231,12 @@ func probe(cand freeCandidate, timeout time.Duration) (modelName string, context
 			break
 		}
 	}
+	// Ollama's OpenAI-compatible /v1/models says nothing about the running
+	// num_ctx. Ask the local host directly rather than guessing 32k from the
+	// model name and failing the first turn on a 4k/8k window.
+	if context == 0 && cand.local {
+		context = config.ModelContextTimeout(cand.BaseURL, cand.APIKey, modelName, timeout)
+	}
 	return modelName, context, true
 }
 

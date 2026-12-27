@@ -1,6 +1,8 @@
 package discover
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -34,6 +36,42 @@ func TestExplicitBaseURLNeedsNoKey(t *testing.T) {
 	}
 	if p.Model != "qwen2.5-coder:7b" {
 		t.Errorf("model = %q", p.Model)
+	}
+}
+
+func TestExplicitEndpointKeepsItsReportedContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen-local","meta":{"n_ctx":8192,"n_ctx_train":32768}}]}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	wd, _ := os.Getwd()
+	t.Cleanup(func() { os.Chdir(wd) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"DMCODE_GGUF", "DMCODE_SETTINGS_PATH", "OPENCODE_API_KEY", "CLINE_API_KEY", "GROQ_API_KEY", "GITHUB_TOKEN", "MISTRAL_API_KEY", "OPENROUTER_API_KEY", "KILO_API_KEY", "CEREBRAS_API_KEY", "NVIDIA_API_KEY", "SAMBANOVA_API_KEY", "HF_TOKEN", "POLLINATIONS_API_KEY"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	t.Setenv("DMCODE_SETTINGS_PATH", dir+"/settings.json")
+	t.Setenv("OPENAI_BASE_URL", srv.URL+"/v1")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("DMCODE_MODEL", "qwen.gguf")
+	t.Setenv("DMCODE_API", "chat")
+
+	p, err := DetectProvider()
+	if err != nil {
+		t.Fatalf("DetectProvider: %v", err)
+	}
+	if p.Context != 8192 {
+		t.Errorf("explicit endpoint context = %d, want 8192 from /v1/models", p.Context)
 	}
 }
 
