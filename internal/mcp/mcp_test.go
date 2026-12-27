@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -82,12 +83,47 @@ func TestLoadReportsBadJSONAndIncompleteServers(t *testing.T) {
 }
 
 func TestToolsetsReturnsNilWithoutServers(t *testing.T) {
-	if ts := Toolsets(nil); ts != nil {
+	if ts := Toolsets(nil, Policy{}); ts != nil {
 		t.Errorf("Toolsets(nil) = %v, want nil", ts)
 	}
-	if ts := Toolsets(map[string]Server{"empty": {}}); ts != nil {
+	if ts := Toolsets(map[string]Server{"empty": {}}, Policy{}); ts != nil {
 		t.Errorf("Toolsets of an unusable server = %v, want nil", ts)
 	}
+}
+
+func TestEnvForWithholdsProviderKeys(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "super-secret")
+	t.Setenv("DMCODE_PROXY_TOKEN", "another-secret")
+	t.Setenv("MY_TOKEN", "explicit-secret")
+	t.Setenv("CUSTOM_PATH", "inherited-on-request")
+	got := envPairsToMap(envFor(Server{
+		Env:     map[string]string{"FOO": "bar"},
+		EnvFrom: []string{"MY_TOKEN"},
+	}))
+	if got["OPENAI_API_KEY"] != "" || got["DMCODE_PROXY_TOKEN"] != "" {
+		t.Errorf("child environment leaked provider credentials: %v", got)
+	}
+	if got["MY_TOKEN"] != "explicit-secret" {
+		t.Errorf("env_from variable missing: %v", got)
+	}
+	if got["CUSTOM_PATH"] != "" {
+		t.Errorf("unlisted variable inherited: %v", got)
+	}
+	if got["FOO"] != "bar" {
+		t.Errorf("env entry missing: %v", got)
+	}
+	if got["PATH"] == "" {
+		t.Errorf("PATH missing: %v", got)
+	}
+}
+
+func envPairsToMap(pairs []string) map[string]string {
+	out := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		k, v, _ := strings.Cut(p, "=")
+		out[k] = v
+	}
+	return out
 }
 
 func TestSortedNamesIsStable(t *testing.T) {

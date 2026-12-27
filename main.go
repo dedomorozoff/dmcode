@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -40,6 +41,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/theme"
 	"github.com/dedomorozoff/dmcode/internal/tools"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
+	"github.com/dedomorozoff/dmcode/internal/trust"
 	"github.com/dedomorozoff/dmcode/internal/ui"
 	"github.com/dedomorozoff/dmcode/internal/winterm"
 	"google.golang.org/adk/v2/tool"
@@ -105,6 +107,8 @@ func main() {
 	printMode := flag.String("mode", "act", "with -p: act, plan or yolo")
 	maxTurns := flag.Int("max-turns", 0, "with -p: stop after this many model calls (0: no limit)")
 	verbose := flag.Bool("verbose", false, "with -p: print tool calls and results to stderr")
+	explicitTrust := flag.Bool("trust", false, "trust this workspace's executable project configuration")
+	noProjectConfig := flag.Bool("no-project-config", false, "ignore executable project configuration (hooks, MCP, commands)")
 	flag.Usage = usage
 	// -s takes an *optional* value, which Go's flag package cannot express: a
 	// string flag demands an argument and a bool flag refuses one. So it is taken
@@ -156,13 +160,15 @@ func main() {
 	restoreConsole := winterm.UTF8Console()
 	defer restoreConsole()
 	if err := run(runOptions{
-		dir:      *dir,
-		resume:   want,
-		print:    *printPrompt,
-		format:   *outputFormat,
-		mode:     *printMode,
-		maxTurns: *maxTurns,
-		verbose:  *verbose,
+		dir:             *dir,
+		resume:          want,
+		print:           *printPrompt,
+		format:          *outputFormat,
+		mode:            *printMode,
+		maxTurns:        *maxTurns,
+		verbose:         *verbose,
+		trust:           *explicitTrust,
+		noProjectConfig: *noProjectConfig,
 	}); err != nil {
 		fail(err)
 	}
@@ -253,13 +259,15 @@ func runEditor(args []string) error {
 // runOptions is what the command line asked for, gathered in one place so the
 // interactive and headless paths take their arguments from the same struct.
 type runOptions struct {
-	dir      string
-	resume   resumeFlag
-	print    string
-	format   string
-	mode     string
-	maxTurns int
-	verbose  bool
+	dir             string
+	resume          resumeFlag
+	print           string
+	format          string
+	mode            string
+	maxTurns        int
+	verbose         bool
+	trust           bool
+	noProjectConfig bool
 }
 
 // run starts the session, optionally relocated to dir.
@@ -306,6 +314,27 @@ func run(opts runOptions) error {
 	// has not been asked yet — the dark palette shows until it answers.
 	theme.Init()
 	ctx := context.Background()
+	root := mustGetwd()
+	trustDecision, err := resolveTrust(root, opts)
+	if err != nil {
+		return err
+	}
+	// An untrusted workspace never gets its project-supplied executable
+	// configuration: hooks, MCP servers and executable commands are left out
+	// before any of them are loaded, and the user is told what was skipped.
+	allowExec := trustDecision.AllowExecutable()
+	allowProject := trustDecision.AllowProject()
+	projectRoot := ""
+	if allowExec {
+		projectRoot = root
+	}
+	var trustNotes []string
+	if len(trustDecision.Findings) > 0 && !allowExec {
+		trustNotes = append(trustNotes, "trust: project hooks, MCP servers and executable commands were skipped — run /trust or restart with --trust")
+		for _, note := range trustNotes {
+			fmt.Fprintln(os.Stderr, "dmcode: "+note)
+		}
+	}
 
 	session, err := discover.DetectProviders()
 	if err != nil {
@@ -341,7 +370,7 @@ func run(opts runOptions) error {
 	// here — before the sub-agent is built, because a delegation that receives
 	// an unguarded set would be the one path around the rules. Rules only
 	// narrow: with no file the session is as autonomous as it has always been.
-	policy, err := perm.Load(mustGetwd(), perm.DefaultPaths(mustGetwd())...)
+	policy, err := perm.Load(root, perm.DefaultPaths(root)...)
 	if err != nil {
 		return err
 	}
@@ -355,7 +384,7 @@ func run(opts runOptions) error {
 	// hook that sleeps costs its deadline and not the session. They are applied
 	// outside the permission decorator (see the wrap below), which is the order
 	// the plan asks for: a hook never sees a call the rules already refused.
-	hookSet := hooks.Load(mustGetwd(), nil, hooks.Paths(mustGetwd())...)
+	hookSet := hooks.Load(projectRoot, nil, hooks.Paths(projectRoot)...)
 	for _, note := range append(append([]string{}, hookSet.Broken...), hookSet.Notes...) {
 		// A hook file with a syntax error is reported at startup rather than
 		// skipped in silence: the user would otherwise believe a formatter is
@@ -364,7 +393,7 @@ func run(opts runOptions) error {
 	}
 	if hookSet.Len() > 0 {
 		hooks.SetExec(func(ctx context.Context, command string, stdin []byte) (string, int, error) {
-			out, rerr := dmtools.RunShellInput(ctx, command, mustGetwd(), stdin)
+			out, rerr := dmtools.RunShellInput(ctx, command, root, stdin)
 			return out, hooks.ExitCode(rerr), rerr
 		})
 		if readOnlyTools, err = hooks.WrapAll(readOnlyTools, hookSet); err != nil {
@@ -489,9 +518,14 @@ func run(opts runOptions) error {
 		return err
 	}
 
-	mcpServers, mcpNotes := dmmcp.Load(mustGetwd())
+	mcpServers, mcpNotes := dmmcp.Load(projectRoot)
 	mcpNotes = append(mcpNotes, skillNotes...)
-	mcpToolsets := dmmcp.Toolsets(mcpServers)
+	mcpNotes = append(mcpNotes, trustNotes...)
+	mcpToolsets := dmmcp.Toolsets(mcpServers, dmmcp.Policy{
+		Perm:   policy,
+		Hooks:  hookSet,
+		Budget: guard,
+	})
 	// One eager pass per server, and the sidebar's MCP section is built from the
 	// same result the tool names come from: a second listing would be a second
 	// answer to "what does this server offer", and the two could disagree — a
@@ -553,7 +587,12 @@ func run(opts runOptions) error {
 	// here, and both are the ones the agent's tools already use: a file is read
 	// through the workspace boundary, and a !`cmd` goes through the permission
 	// rules before the same shell run_command runs.
-	cmdCatalog := commands.Discover(mustGetwd())
+	cmdCatalog := commands.Discover(root)
+	if !allowProject {
+		cmdCatalog.Commands = slices.DeleteFunc(cmdCatalog.Commands, func(c commands.Command) bool { return c.Project })
+	} else if !allowExec {
+		cmdCatalog.Commands = slices.DeleteFunc(cmdCatalog.Commands, func(c commands.Command) bool { return c.Project && c.Executable() })
+	}
 	commandEnv := commands.Env{
 		ReadFile: func(path string) ([]byte, error) {
 			full, rerr := tools.ResolveExisting(path, false)
@@ -585,7 +624,21 @@ func run(opts runOptions) error {
 	// never pays for a probe of candidates it does not need.
 	// A GGUF load is still running when the interface appears; the UI shows it
 	// loading and swaps the provider in when it answers.
-	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy, guard)
+	tuiTrust := ui.Trust{
+		Status:   trustDecision.Status,
+		Findings: trustDecision.Findings,
+		Root:     root,
+		Approve: func() (trust.Decision, error) {
+			snap, err := trust.Scan(root)
+			if err != nil {
+				return trust.Decision{}, err
+			}
+			d := trust.Decision{Status: trust.Trusted, Root: root, Findings: snap.Findings, Hashes: snap.Hashes}
+			return d, trust.Approve(root, d)
+		},
+		Revoke: func() error { return trust.Revoke(root) },
+	}
+	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy, guard, tuiTrust)
 }
 
 // headlessMode maps --mode onto the agent mode and the label the result
@@ -755,6 +808,63 @@ func (b *blockedRun) Error() string {
 		return "1 call was refused by the permission rules or a hook"
 	}
 	return fmt.Sprintf("%d calls were refused by the permission rules or a hook", b.Calls)
+}
+
+// resolveTrust decides whether the workspace's executable project
+// configuration may be loaded, before any hook, MCP server or command is read
+// or started. A headless run has nobody to ask, so it fails closed whenever the
+// repository actually offers something executable; an interactive run shows one
+// question naming every file and command, and treats anything but an explicit
+// yes as "no".
+func resolveTrust(root string, opts runOptions) (trust.Decision, error) {
+	tOpts := trust.FromEnv()
+	if opts.trust {
+		tOpts.Trust = true
+	}
+	if opts.noProjectConfig {
+		tOpts.NoProjectConfig = true
+	}
+	d, err := trust.Check(root, tOpts)
+	if err != nil {
+		return d, err
+	}
+	if opts.print != "" {
+		if !d.AllowExecutable() && len(d.Findings) > 0 {
+			return d, fmt.Errorf("workspace %s offers executable project configuration (%s); pass --trust or set DMCODE_TRUST=1 to allow it, or --no-project-config to skip it", root, trustSummary(d.Findings))
+		}
+		return d, nil
+	}
+	if !d.NeedsPrompt() {
+		return d, nil
+	}
+	verb := "Trust"
+	if d.Status == trust.Changed {
+		verb = "Trust the changed"
+	}
+	fmt.Fprintf(os.Stderr, "\ndmcode: %s project configuration in %s?\n", verb, root)
+	for _, f := range d.Findings {
+		fmt.Fprintf(os.Stderr, "  [%s] %s — %s\n", f.Kind, f.Path, f.Detail)
+	}
+	fmt.Fprint(os.Stderr, "dmcode: trust [y/N]? ")
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	if answer == "y" || answer == "yes" {
+		if err := trust.Approve(root, d); err != nil {
+			return d, err
+		}
+		d.Status = trust.Trusted
+	} else {
+		d.Status = trust.Disabled
+	}
+	return d, nil
+}
+
+func trustSummary(findings []trust.Finding) string {
+	parts := make([]string, 0, len(findings))
+	for _, f := range findings {
+		parts = append(parts, f.Path)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // mustGetwd returns the current directory, or "." when the platform refuses to

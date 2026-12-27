@@ -64,6 +64,10 @@ type Command struct {
 	Body         string
 	Path         string
 	Source       string
+	// Project reports whether the file came from the workspace rather than the
+	// user's global configuration, so a trust gate can skip project commands
+	// without dropping the user's own.
+	Project bool
 }
 
 // Catalog is what a workspace offers, plus what could not be read.
@@ -104,6 +108,19 @@ func Discover(root string) Catalog {
 	return DiscoverIn(root, home, configHome)
 }
 
+// DiscoverProject reads only the command folders inside root, for a caller
+// gating project-supplied configuration on workspace trust.
+func DiscoverProject(root string) Catalog {
+	if root == "" {
+		return Catalog{}
+	}
+	return discoverSources(0, []string{
+		filepath.Join(root, ".claude", "commands"),
+		filepath.Join(root, ".opencode", "commands"),
+		filepath.Join(root, ".dmcode", "commands"),
+	})
+}
+
 // DiscoverIn is the same with the directories named, for a test.
 //
 // Later sources override earlier ones and the project beats the global folder —
@@ -111,27 +128,33 @@ func Discover(root string) Catalog {
 // `/review` means it.
 func DiscoverIn(root, home, configHome string) Catalog {
 	var sources []string
-	add := func(dir, label string) {
-		if dir != "" {
-			sources = append(sources, dir)
-		}
-	}
 	global := func(base, name string) string {
 		if base == "" {
 			return ""
 		}
 		return filepath.Join(base, name)
 	}
-	add(global(home, filepath.Join(".claude", "commands")), "")
-	add(global(configHome, filepath.Join("opencode", "commands")), "")
-	add(global(configHome, filepath.Join("dmcode", "commands")), "")
-	add(filepath.Join(root, ".claude", "commands"), "")
-	add(filepath.Join(root, ".opencode", "commands"), "")
-	add(filepath.Join(root, ".dmcode", "commands"), "")
+	sources = append(sources,
+		global(home, filepath.Join(".claude", "commands")),
+		global(configHome, filepath.Join("opencode", "commands")),
+		global(configHome, filepath.Join("dmcode", "commands")))
+	projectFrom := len(sources)
+	if root != "" {
+		sources = append(sources,
+			filepath.Join(root, ".claude", "commands"),
+			filepath.Join(root, ".opencode", "commands"),
+			filepath.Join(root, ".dmcode", "commands"))
+	}
+	return discoverSources(projectFrom, sources)
+}
 
+// discoverSources reads the directories in precedence order. Sources from
+// projectFrom on are the workspace's own, and are marked Project so a trust
+// gate can leave the user's global commands alone.
+func discoverSources(projectFrom int, sources []string) Catalog {
 	var out Catalog
 	seen := map[string]int{}
-	for _, dir := range sources {
+	for i, dir := range sources {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -147,6 +170,7 @@ func DiscoverIn(root, home, configHome string) Catalog {
 				continue
 			}
 			cmd.Source = dir
+			cmd.Project = i >= projectFrom
 			if i, ok := seen[cmd.ID]; ok {
 				out.Commands[i] = cmd
 				continue
@@ -230,4 +254,11 @@ func (c Command) Allows(name string) bool {
 		}
 	}
 	return false
+}
+
+// Executable reports whether a command file can run a shell command, either by
+// asking for run_command in its frontmatter or by containing a !`…` expansion.
+// Workspace trust gates these commands and leaves plain prompt commands alone.
+func (c Command) Executable() bool {
+	return c.Allows("run_command") || strings.Contains(c.Body, "!`")
 }

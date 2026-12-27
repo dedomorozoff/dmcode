@@ -21,6 +21,10 @@ type Class struct {
 	// tool is about no particular thing, and only an action-wide rule can
 	// reach it.
 	Args []string
+	// Fixed are resource strings that apply to every call of the tool,
+	// whatever its arguments. MCP tools use this for "server/tool", so a rule
+	// can name one server's one tool without knowing its JSON schema.
+	Fixed []string
 }
 
 var classes = map[string]Class{
@@ -80,6 +84,17 @@ var classes = map[string]Class{
 func Classify(name string) (Class, bool) {
 	c, ok := classes[name]
 	return c, ok
+}
+
+// ClassifyMCP is the class of a tool an MCP server offers. An external tool's
+// arguments are not a dmcode resource path, so the resource is always
+// "server/tool"; the rule can name it exactly, by server wildcard, or by
+// action-wide "*".
+func ClassifyMCP(server, tool string) Class {
+	return Class{
+		Action: MCP,
+		Fixed:  []string{server + "/" + tool},
+	}
 }
 
 // Classified is the sorted list of tools the table knows, for a report.

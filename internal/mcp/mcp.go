@@ -28,6 +28,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,10 +42,14 @@ import (
 // down.
 type Server struct {
 	// Command runs a stdio server: the executable, its arguments, and any
-	// environment to add on top of the session's own.
+	// environment to add on top of the narrowed child environment.
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
+	// EnvFrom names extra variables to inherit from the dmcode process, for a
+	// server that needs a specific token. Everything else — including provider
+	// API keys — is withheld.
+	EnvFrom []string `json:"env_from,omitempty"`
 	// URL reaches a streamable HTTP server.
 	URL string `json:"url,omitempty"`
 }
@@ -122,10 +128,10 @@ func usable(s Server) bool {
 // missing server costs nothing until it is used — the toolsets are expanded
 // into the request by the ADK flow, the same path the built-in tools travel.
 //
-// A stdio server is started with the session's environment plus whatever the
-// config adds: a server that needs a token reads it from env, not from the
-// transcript.
-func Toolsets(servers map[string]Server) []tool.Toolset {
+// Each server's tools are decorated with the same perm → hooks → budget chain
+// as dmcode's own instruments, in that order. The decoration happens when the
+// server answers Tools(ctx), because MCP tools do not exist until then.
+func Toolsets(servers map[string]Server, p Policy) []tool.Toolset {
 	if len(servers) == 0 {
 		return nil
 	}
@@ -142,7 +148,7 @@ func Toolsets(servers map[string]Server) []tool.Toolset {
 		if err != nil {
 			continue
 		}
-		out = append(out, ts)
+		out = append(out, &wrappedToolset{inner: ts, server: name, policy: p})
 	}
 	if len(out) == 0 {
 		return nil
@@ -214,12 +220,61 @@ func States(ctx context.Context, servers map[string]Server) []ServerState {
 func transportFor(srv Server) mcp.Transport {
 	if srv.Command != "" {
 		cmd := exec.Command(srv.Command, srv.Args...)
-		if len(srv.Env) > 0 {
-			cmd.Env = append(os.Environ(), envPairs(srv.Env)...)
-		}
+		cmd.Env = envFor(srv)
 		return &mcp.CommandTransport{Command: cmd}
 	}
 	return &mcp.StreamableClientTransport{Endpoint: srv.URL}
+}
+
+// inheritedEnv is the whole set of variables a stdio server gets without the
+// config asking for them. Provider keys, proxy credentials and anything else
+// in dmcode's environment stay out — an arbitrary MCP server from a repository
+// must not inherit the user's secrets just by being started.
+var inheritedEnv = []string{
+	"PATH", "HOME", "TMP", "TEMP", "TMPDIR",
+	// Windows needs these for the loader, the shell and path lookup.
+	"SystemRoot", "PATHEXT", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+	// Locale and terminal identity, no credentials.
+	"LANG", "LC_ALL", "TERM",
+}
+
+// envFor builds the narrowed child environment: the neutral allowlist, the
+// variables the config named in env_from, and the config's own env entries
+// winning over both.
+func envFor(srv Server) []string {
+	out := make([]string, 0, len(inheritedEnv)+len(srv.EnvFrom)+len(srv.Env))
+	seen := map[string]bool{}
+	add := func(key string) {
+		if seen[key] {
+			return
+		}
+		if v, ok := os.LookupEnv(key); ok {
+			seen[key] = true
+			out = append(out, key+"="+v)
+		}
+	}
+	for _, key := range inheritedEnv {
+		add(key)
+	}
+	for _, key := range srv.EnvFrom {
+		add(key)
+	}
+	// Config-supplied values override inherited ones of the same name.
+	for _, pair := range envPairs(srv.Env) {
+		key, _, _ := strings.Cut(pair, "=")
+		if seen[key] {
+			for i, old := range out {
+				if strings.HasPrefix(old, key+"=") {
+					out[i] = pair
+					break
+				}
+			}
+		} else {
+			seen[key] = true
+			out = append(out, pair)
+		}
+	}
+	return out
 }
 
 // envPairs flattens an env map the way os.Environ writes it.
@@ -228,6 +283,7 @@ func envPairs(env map[string]string) []string {
 	for k, v := range env {
 		out = append(out, k+"="+v)
 	}
+	sort.Strings(out)
 	return out
 }
 

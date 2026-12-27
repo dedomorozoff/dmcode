@@ -53,6 +53,10 @@ const (
 	Shell    Action = "shell"
 	Web      Action = "web"
 	Subagent Action = "subagent"
+	// MCP is a tool supplied by an external server, named as "server/tool".
+	// It got its own action because a rule for the shell does not reach an MCP
+	// server that runs commands of its own, and the reverse is true too.
+	MCP Action = "mcp"
 
 	// UI is the sixth action, and it is an addition to the plan's five: the
 	// tools that talk to the user rather than reach anywhere — a question, the

@@ -23,6 +23,20 @@ type runnable interface {
 // caller that wrapped some tools and not others would be a policy with a gap,
 // and nothing downstream could tell.
 func WrapAll(ts []tool.Tool, s *Set) ([]tool.Tool, error) {
+	return wrapWith(ts, s, Classify)
+}
+
+// WrapExternal guards tools whose names come from outside dmcode — MCP servers.
+// They are classified by server/tool rather than by the built-in table, so an
+// unknown MCP tool is governed by the user's rules instead of either running
+// free or stopping startup.
+func WrapExternal(ts []tool.Tool, s *Set, server string) ([]tool.Tool, error) {
+	return wrapWith(ts, s, func(name string) (Class, bool) {
+		return ClassifyMCP(server, name), true
+	})
+}
+
+func wrapWith(ts []tool.Tool, s *Set, classify func(string) (Class, bool)) ([]tool.Tool, error) {
 	if s == nil {
 		return ts, nil
 	}
@@ -42,7 +56,7 @@ func WrapAll(ts []tool.Tool, s *Set) ([]tool.Tool, error) {
 			out = append(out, t)
 			continue
 		}
-		c, ok := Classify(t.Name())
+		c, ok := classify(t.Name())
 		if !ok {
 			return nil, fmt.Errorf("perm: tool %q has no permission class — add it to perm/classify.go", t.Name())
 		}
@@ -143,14 +157,14 @@ func describe(c Call) string {
 // whose arguments the model left out — the tool will reject that call itself,
 // and until it does, the policy has no business guessing.
 func (g *guarded) resources(args any) []string {
+	out := append([]string(nil), g.class.Fixed...)
 	if len(g.class.Args) == 0 {
-		return nil
+		return out
 	}
 	m, ok := args.(map[string]any)
 	if !ok {
-		return nil
+		return out
 	}
-	out := make([]string, 0, len(g.class.Args))
 	for _, name := range g.class.Args {
 		out = append(out, stringsFrom(m[name])...)
 	}

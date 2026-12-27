@@ -380,6 +380,9 @@ type uiModel struct {
 	// zero value is an interface with no commands, which is what every test and
 	// every workspace without a command folder gets.
 	custom CustomCommands
+	// trust is the workspace-trust decision main made before loading project
+	// hooks, MCP servers and executable commands, for /trust to show and change.
+	trust Trust
 	// gitState is the repository the session is working in, as of the last
 	// refresh: which branch, and how much of the tree is dirty. It is a value
 	// rather than a *vcs.Repo because the panel only ever draws the summary, and
@@ -1368,6 +1371,10 @@ func (m *uiModel) builtinCommands() []command {
 			m.statusText = fmt.Sprintf(i18n.T("theme: %s — /theme auto · dark · light"), string(theme.ActiveMode()))
 			return nil
 		}},
+		{name: "trust", desc: i18n.T("workspace trust status (/trust trust, /trust revoke)"), run: func(m *uiModel) tea.Cmd {
+			m.showTrust("")
+			return nil
+		}},
 		{name: "help", desc: i18n.T("show the hotkeys"), run: func(m *uiModel) tea.Cmd {
 			m.history = append(m.history,
 				line{kindSys, i18n.T("ctrl+p — commands · ctrl+b — panel · ctrl+y — copy reply · ctrl+l — clear · ctrl+n — new session")},
@@ -1378,7 +1385,7 @@ func (m *uiModel) builtinCommands() []command {
 				line{kindSys, fmt.Sprintf(i18n.T("click a change or a path:line in the transcript, or %s, to open the file at that line"), jumpKey.Help().Key)},
 				line{kindSys, i18n.T("proxy: /proxy opens a dialog · /proxy <url> sets it directly · /proxy off stops it")},
 				line{kindSys, i18n.T("image: /image <path> attaches a picture · a dropped path is taken from the prompt · ctrl+v pastes one from the clipboard · /unimage drops the last")},
-				line{kindSys, "/setup, /models, /model <id>, /history, /copy, /sidebar, /lang, /new [name], /sessions, /rewind, /compact, /skills, /export <file.md>, /clear, /quit"})
+				line{kindSys, "/setup, /models, /model <id>, /history, /copy, /sidebar, /lang, /new [name], /sessions, /rewind, /compact, /skills, /trust, /export <file.md>, /clear, /quit"})
 			m.historyDirty = true
 			return nil
 		}},
@@ -2207,7 +2214,7 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					line{kindSys, i18n.T("ctrl+e — the editor; inside it F1 — editor keys, ctrl+e or ctrl+q — back here")},
 					line{kindSys, i18n.T("proxy: /proxy opens a dialog · /proxy <url> sets it directly · /proxy off stops it")},
 					line{kindSys, i18n.T("image: /image <path> attaches a picture · a dropped path is taken from the prompt · ctrl+v pastes one from the clipboard · /unimage drops the last")},
-					line{kindSys, "/setup, /models, /model <id>, /history, /copy, /editor, /sidebar, /mode, /cd <path>, /new [name], /sessions, /resume <id>, /rewind, /compact, /skills, /agents, /export <file.md>, /quit"})
+					line{kindSys, "/setup, /models, /model <id>, /history, /copy, /editor, /sidebar, /mode, /cd <path>, /new [name], /sessions, /resume <id>, /rewind, /compact, /skills, /agents, /trust, /export <file.md>, /quit"})
 				m.historyDirty = true
 				m.followVP()
 				return m, nil
@@ -2244,6 +2251,9 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.historyDirty = true
 				m.followVP()
+				return m, nil
+			case "/trust":
+				m.showTrust("")
 				return m, nil
 			case "/agents":
 				if len(m.agentLines) == 0 {
@@ -2318,6 +2328,10 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				default:
 					m.statusText = i18n.T("usage: /rewind, /rewind files, /rewind chat")
 				}
+				return m, nil
+			}
+			if arg, ok := commandArg(text, "/trust"); ok {
+				m.showTrust(arg)
 				return m, nil
 			}
 			if arg, ok := commandArg(text, "/resume"); ok {
@@ -5526,7 +5540,7 @@ func (r Resume) sessionToOpen() string {
 	return r.ID
 }
 
-func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch, policy *perm.Set, guard *budget.Guard) error {
+func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch, policy *perm.Set, guard *budget.Guard, t Trust) error {
 	if len(pool) == 0 {
 		pool = []config.Provider{p}
 	}
@@ -5537,6 +5551,7 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 	m.skillLines = skillLines
 	m.agentLines = agentLines
 	m.custom = custom
+	m.trust = t
 	m.pool = pool
 	// The policy is shared with the tools main already wrapped: the mode move
 	// below is the same object the decorators consult, so the badge and the
