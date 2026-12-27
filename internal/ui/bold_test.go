@@ -2,7 +2,6 @@ package ui
 
 import (
 	"bytes"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -108,12 +107,12 @@ func TestEmitBytesForTerminal(t *testing.T) {
 		for _, r := range rows {
 			w.WriteString(r + "\n")
 		}
-		fmt.Printf("[%s] %q\n", prof.n, buf.String())
+		t.Logf("[%s] %q\n", prof.n, buf.String())
 	}
 	// What the visible text is, and what the bold span looks like stripped of
 	// everything except the weight.
 	for _, r := range rows {
-		fmt.Printf("visible=%q boldOnly=%q\n", ansi.Strip(r), boldSpans(r))
+		t.Logf("visible=%q boldOnly=%q\n", ansi.Strip(r), boldSpans(r))
 	}
 }
 

@@ -18,9 +18,7 @@ import (
 func watchDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	ResetChanges()
 	t.Cleanup(ResetChanges)
 	return dir

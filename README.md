@@ -532,7 +532,9 @@ dmcode -p "review the diff" --output-format json | jq -r .result
 provider rewrote a round), `tool_call`, `tool_result`, `usage`, and a final
 `done` — so a program can watch a long turn as it happens.
 
-Exit codes are `0` when the turn finished and `1` when it failed. There is no
+Exit codes are `0` when the turn finished, `1` when it failed, and `2` when a
+call was refused by the permission rules or a hook (a turn that failed for
+another reason is still `1`, even if something was also refused). There is no
 one to answer `ask_user` in a pipe, so the tool reports the question as skipped
 instead of waiting: the model gets an answer it can act on and the turn does not
 hang. In plan mode the agent's `switch_mode` is refused the same way, because
@@ -1395,12 +1397,14 @@ needs a real figure rather than a guess.
 
 ## Roadmap
 
-Plans are in [ROADMAP.md](ROADMAP.md). What is still open there: `auto-edit` in
-the permissions engine, collapsing long tool output, `@path` completion in the
-prompt, and the visual layer's next steps — a real light/dark theme, spacing
-between turns, and the editor on the chat's palette. Context compaction,
-`/export`, syntax highlighting inside reply code blocks, and the
-language-server tools for both the editor and the agent have landed.
+The current plan is [PLAN.md](PLAN.md); [ROADMAP.md](ROADMAP.md) keeps the
+feature history. The open priorities now are the trust boundary (workspace
+trust for project hooks/MCP/commands, MCP under the permission decorator, a
+shell sandbox, the editor's saves in the rollback journal), a measurable eval
+and verification loop, and the remaining headless/TUI parity items. Context
+detection for local models, `--version`/headless smoke checks, `auto-edit`,
+`@path` completion, the light/dark theme, turn rhythm and the editor palette
+have landed.
 
 ## License
 

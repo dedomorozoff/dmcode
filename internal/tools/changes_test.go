@@ -37,9 +37,7 @@ func TestLineDeltaCountsOnlyTheDifference(t *testing.T) {
 // not three independent edits.
 func TestChangesNetOutAcrossWrites(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	ResetChanges()
 	t.Cleanup(ResetChanges)
 
@@ -72,9 +70,7 @@ func TestChangesNetOutAcrossWrites(t *testing.T) {
 
 func TestChangesCountNewFiles(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	ResetChanges()
 	t.Cleanup(ResetChanges)
 
@@ -94,9 +90,7 @@ func TestChangesCountNewFiles(t *testing.T) {
 // idempotent write look like an edit in the sidebar.
 func TestUnchangedFileIsNotCounted(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	ResetChanges()
 	t.Cleanup(ResetChanges)
 
@@ -117,9 +111,7 @@ func TestUnchangedFileIsNotCounted(t *testing.T) {
 // for, split by file — one walk over one map, not a second bookkeeping.
 func TestChangedFilesDetailedAgreesWithTheAggregate(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	ResetChanges()
 	t.Cleanup(ResetChanges)
 
@@ -173,9 +165,7 @@ func TestChangedFilesDetailedAgreesWithTheAggregate(t *testing.T) {
 // answers what was touched.
 func TestAFileChangedBackIsLeftOutOfTheList(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	ResetChanges()
 	t.Cleanup(ResetChanges)
 

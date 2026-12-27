@@ -27,7 +27,7 @@ build-%:
 	GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build $(GOFLAGS) -ldflags "$(LDFLAGS)" \
 		-o $(DIST)/$(BINARY)-$*$$ext .
 
-.PHONY: vet lint test test-race fmt fmt-check build clean install uninstall win-zip deb rpm pkg termux
+.PHONY: vet lint test test-race test-repeat cover smoke fmt fmt-check build clean install uninstall win-zip deb rpm pkg termux
 
 build: ## Native build into dist/ (version stamped).
 	@mkdir -p $(DIST)
@@ -47,6 +47,24 @@ test:
 # -race needs a C toolchain (CGO_ENABLED=1); it runs in CI on Linux and macOS.
 test-race:
 	go test -race ./...
+
+# Critical packages repeated and shuffled: the guard against a flaky test that
+# passes once on a quiet machine and fails on a CI runner.
+test-repeat:
+	go test -count=3 -shuffle=on \
+		./internal/tools ./internal/perm ./internal/hooks ./internal/llm \
+		./internal/memsession ./internal/agent ./internal/host
+
+# Coverage is reported as a visible number on CI, not (yet) a blocking gate.
+cover:
+	go test -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out | tail -1
+
+# Build the real binary, then drive it once through --version and once through
+# a headless turn against an in-process fake endpoint.
+smoke: build
+	DMCODE_SMOKE_BIN="$(abspath $(DIST)/$(BINARY)$(shell go env GOEXE))" \
+		go test . -run TestSmokeBinary -count=1 -v
 
 fmt:
 	go fmt ./...

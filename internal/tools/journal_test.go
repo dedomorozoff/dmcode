@@ -17,17 +17,12 @@ import (
 func journalIn(t *testing.T) (root, dir string) {
 	t.Helper()
 	root = t.TempDir()
-	if err := SetRoot(root); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, root)
 	dir = filepath.Join(t.TempDir(), "session-1")
 	if err := OpenJournal(dir); err != nil {
 		t.Fatalf("OpenJournal: %v", err)
 	}
-	t.Cleanup(func() {
-		CloseJournal()
-		_ = SetRoot("")
-	})
+	t.Cleanup(CloseJournal)
 	return root, dir
 }
 

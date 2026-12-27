@@ -11,18 +11,12 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/todo"
 )
 
-// withRoot scopes the tools to dir for the duration of the test and clears the
-// boundary afterwards, so one test's root cannot leak into the next.
+// withRoot keeps the original name used by tests in this file; the shared
+// helper puts the previous boundary back so one test's root cannot leak into
+// the next under -shuffle=on.
 func withRoot(t *testing.T, dir string) {
 	t.Helper()
-	if err := SetRoot(dir); err != nil {
-		t.Fatalf("SetRoot(%q): %v", dir, err)
-	}
-	t.Cleanup(func() {
-		rootMu.Lock()
-		root = ""
-		rootMu.Unlock()
-	})
+	setTestRoot(t, dir)
 }
 
 func TestSetRootRejectsMissingDirectory(t *testing.T) {

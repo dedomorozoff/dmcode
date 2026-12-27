@@ -38,13 +38,8 @@ func main() {
 			t.Fatal(err)
 		}
 	}
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		lspmgr.CloseAll()
-		_ = SetRoot("")
-	})
+	setTestRoot(t, dir)
+	t.Cleanup(lspmgr.CloseAll)
 	return dir, filepath.Join(dir, "main.go")
 }
 
@@ -152,10 +147,7 @@ func TestAWriteWithoutTheOptInCarriesNothing(t *testing.T) {
 // for this file" is another file, so the tool names the ones it can answer for.
 func TestTheUnsupportedFileSaysWhatItKnows(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = SetRoot("") })
+	setTestRoot(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, "a.rb"), []byte("puts 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -172,10 +164,7 @@ func TestTheUnsupportedFileSaysWhatItKnows(t *testing.T) {
 // through, and accepting it silently would answer about the previous line.
 func TestThePositionToolsRejectLineZero(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = SetRoot("") })
+	setTestRoot(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -119,9 +119,7 @@ func TestTheCommandWordIsWhatIsJudged(t *testing.T) {
 // executed.
 func TestTheRefusalHappensBeforeTheShellRuns(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	// A command that would leave a file behind, if it ran.
 	_, err := runCommand(nil, runCommandArgs{Command: "rm -rf / && echo ran > " + dir + "/ran.txt"})
 	if err == nil {

@@ -28,9 +28,7 @@ func TestWorkspaceFilesListsWhatTheToolsMayOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 
 	files, err := WorkspaceFiles(100)
 	if err != nil {
@@ -65,9 +63,7 @@ func TestWorkspaceFilesRespectsTheLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	files, err := WorkspaceFiles(5)
 	if err != nil {
 		t.Fatal(err)

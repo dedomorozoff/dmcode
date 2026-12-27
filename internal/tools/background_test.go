@@ -15,16 +15,42 @@ import (
 // and can be asked about afterwards — while it runs and after it has
 // finished.
 
+// waitForBackground polls until the command is no longer running, bounded by
+// the test deadline rather than by a fixed number of sleeps. A fixed 100x20ms
+// loop was the flaky test: under a busy CI runner a process can take longer
+// than two seconds to exit, and the failure looked like a broken background
+// command rather than a short wait.
+func waitForBackground(t *testing.T, handle string) backgroundStatus {
+	t.Helper()
+	deadline, ok := t.Deadline()
+	if !ok {
+		deadline = time.Now().Add(10 * time.Second)
+	}
+	var status backgroundStatus
+	var err error
+	for {
+		status, err = readBackground(handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Status != "running" {
+			return status
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("status = %q after the test deadline, want the command to finish", status.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestABackgroundCommandStartsAtOnceAndKeepsRunning: the whole point is that
 // the call returns before the work is done.
 func TestABackgroundCommandStartsAtOnceAndKeepsRunning(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	// The command is still holding the directory when the test ends, so it
 	// has to be stopped before the temporary directory is removed.
-	defer StopBackground()
+	t.Cleanup(StopBackground)
 	// A command that takes long enough to still be running when the call
 	// returns, and that leaves a file behind when it ends.
 	marker := filepath.Join(dir, "finished.txt")
@@ -66,9 +92,8 @@ func TestABackgroundCommandStartsAtOnceAndKeepsRunning(t *testing.T) {
 // feature. The agent comes back later and wants to know what happened.
 func TestABackgroundCommandIsAskedAboutAfterItFinishes(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
+	t.Cleanup(StopBackground)
 	// A single word, because the shells disagree about the rest: PowerShell's
 	// `echo` is Write-Output, and it prints three arguments on three lines.
 	start, err := startBackground("echo buildfailed", dir, time.Minute)
@@ -76,17 +101,7 @@ func TestABackgroundCommandIsAskedAboutAfterItFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var status backgroundStatus
-	for range 100 {
-		status, err = readBackground(start.Handle)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Status != "running" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	status := waitForBackground(t, start.Handle)
 	if status.Status != "done" {
 		t.Fatalf("status = %q, want done", status.Status)
 	}
@@ -102,24 +117,13 @@ func TestABackgroundCommandIsAskedAboutAfterItFinishes(t *testing.T) {
 // that printed nothing.
 func TestAFailedBackgroundCommandSaysSo(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
+	t.Cleanup(StopBackground)
 	start, err := startBackground("exit 3", dir, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var status backgroundStatus
-	for range 100 {
-		status, err = readBackground(start.Handle)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Status != "running" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	status := waitForBackground(t, start.Handle)
 	if status.Status != "failed" {
 		t.Errorf("status = %q, want failed", status.Status)
 	}
@@ -165,9 +169,7 @@ func TestAnUnknownHandleIsRefusedWithTheShape(t *testing.T) {
 // not open for a command that runs behind the turn.
 func TestTheBackgroundCommandIsRefusedToo(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
 	_, err := runCommand(nil, runCommandArgs{Command: "rm -rf /", Background: true})
 	if err == nil {
 		t.Fatal("the command was not refused")
@@ -181,9 +183,8 @@ func TestTheBackgroundCommandIsRefusedToo(t *testing.T) {
 // command, and it is held by the same boundary as the rest.
 func TestTheBackgroundCommandRunsInTheWorkspace(t *testing.T) {
 	dir := t.TempDir()
-	if err := SetRoot(dir); err != nil {
-		t.Fatal(err)
-	}
+	setTestRoot(t, dir)
+	t.Cleanup(StopBackground)
 	marker := filepath.Join(dir, "here.txt")
 	// Forward slashes: bash eats backslashes in a bare redirect target, and
 	// whether detectShell picks bash or PowerShell is the machine's business,
@@ -192,16 +193,7 @@ func TestTheBackgroundCommandRunsInTheWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 100 {
-		status, err := readBackground(start.Handle)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Status != "running" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitForBackground(t, start.Handle)
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("the command did not run in the workspace: %v", err)
 	}

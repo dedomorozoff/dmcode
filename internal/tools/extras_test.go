@@ -11,9 +11,7 @@ import (
 func useRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	old := Root()
-	SetRoot(root)
-	t.Cleanup(func() { SetRoot(old) })
+	setTestRoot(t, root)
 	ResetChanges()
 	return root
 }
