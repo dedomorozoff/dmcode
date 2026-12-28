@@ -557,7 +557,7 @@ provider rewrote a round), `tool_call`, `tool_result`, `usage`, and a final
 `done` — so a program can watch a long turn as it happens.
 
 Exit codes are `0` when the turn finished, `1` when it failed, and `2` when a
-call was refused by the permission rules or a hook (a turn that failed for
+call or prompt was refused by the permission rules or a hook (a turn that failed for
 another reason is still `1`, even if something was also refused). There is no
 one to answer `ask_user` in a pipe, so the tool reports the question as skipped
 instead of waiting: the model gets an answer it can act on and the turn does not
@@ -675,6 +675,11 @@ Seven events are wired: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
 as a note and cannot un-say it. A hook's output, block and context are drawn as
 their own transcript row under the result, not only in the JSON the model sees.
 A non-zero exit other than `2` never blocks.
+
+Headless runs (`-p`) fire the same lifecycle hooks: `SessionStart` when the
+session opens, `UserPromptSubmit` before the turn (a refusal exits `2` without
+asking the model) and `Stop` after the answer. With no transcript to draw in,
+their notes and context go to stderr as `dmcode: <event>: ...` lines.
 
 ## Your own commands
 

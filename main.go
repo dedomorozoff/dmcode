@@ -805,6 +805,15 @@ func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, load
 			}
 			fmt.Fprintln(os.Stderr)
 		},
+		Hooks: hookSet,
+		// A headless turn has no transcript, so the lifecycle hooks report to
+		// stderr: the same session-start context, prompt refusal and stop notes
+		// the TUI writes as transcript rows.
+		OnHook: func(event string, out hooks.Outcome) {
+			for _, line := range host.HookLines(event, out) {
+				fmt.Fprintln(os.Stderr, "dmcode: "+line)
+			}
+		},
 	})
 	if err != nil {
 		return err
@@ -827,6 +836,12 @@ func runPrint(ctx context.Context, opts runOptions, pool []config.Provider, load
 		// whose turn failed partly because a rule took a tool away should be
 		// able to see that without reading the transcript.
 		reportRefusals(policy, hookSet)
+		// A prompt refused by a UserPromptSubmit hook is a policy refusal, not
+		// a failed turn: the same exit 2 a refused tool call produces.
+		var refused *host.HookRefusedError
+		if errors.As(res.Err, &refused) {
+			return &blockedRun{Calls: 1}
+		}
 		return res.Err
 	}
 	if n := refusedBy(policy) + blockedByHooks(hookSet); n > 0 {

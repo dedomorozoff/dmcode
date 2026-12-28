@@ -264,6 +264,11 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 	// never closes a round.
 	flushRound(&answer, opts.Out, buf.String(), opts.Format)
 	buf.Reset()
+	// Result.Text is the answer for a caller that does not read Out: a program
+	// embedding the printer should not have to capture the stream to know what
+	// the model said. It was declared and never filled, so every caller reading
+	// it got an empty string that looked like a silent model.
+	res.Text = answer.String()
 	return res
 }
 
