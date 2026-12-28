@@ -22,6 +22,7 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
 
+	"github.com/dedomorozoff/dmcode/internal/atomicfile"
 	"github.com/dedomorozoff/dmcode/internal/lspmgr"
 	"github.com/dedomorozoff/dmcode/internal/pathnorm"
 	"github.com/dedomorozoff/dmcode/internal/todo"
@@ -474,32 +475,15 @@ func writeFileCtx(ctx context.Context, in writeFileArgs) (writeFileResult, error
 
 // writeFileBytes writes data through a temporary file in the target directory
 // and a rename, so an unexpected exit cannot leave a truncated or half-written
-// file behind. os.Rename replaces an existing destination on all platforms
-// dmcode supports.
+// file behind. The rename and the mode preservation live in atomicfile, which
+// the editor uses too: one writer, so a write_file and a ctrl+s cannot come
+// back with different permissions.
 //
 // It is the raw writer with no side effects: neither the change tally nor the
 // undo journal sees this write. Those belong in writeFileAtomic, which wraps it
 // — and in restoreFile, which must undo a change without becoming one.
 func writeFileBytes(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".dmcode-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return atomicfile.Write(path, data)
 }
 
 // writeFileAtomic writes data through writeFileBytes and keeps the session's

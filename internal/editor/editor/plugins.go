@@ -161,7 +161,7 @@ func (m *Model) installFromSource(file, src string) {
 		m.msg = "plugin install error: " + err.Error()
 		return
 	}
-	if err := os.WriteFile(target, []byte(src), 0o644); err != nil {
+	if err := m.writeFile(target, []byte(src)); err != nil {
 		m.msg = "plugin install error: " + err.Error()
 		return
 	}
@@ -180,7 +180,7 @@ func (m *Model) installFromSource(file, src string) {
 func (m *Model) uninstallStoreItem(file string) {
 	target := m.pluginTargetPath(file)
 	m.pendingPluginRemovals[target] = true
-	_ = os.Remove(target)
+	_ = m.removeFile(target)
 	if m.plugins != nil {
 		m.plugins.Remove(target)
 	}

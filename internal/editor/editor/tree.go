@@ -440,7 +440,7 @@ func (m *Model) duplicateTreeEntry(rel string) {
 		m.msg = m.t("msg.duplicate_failed", err.Error())
 		return
 	}
-	if err := os.WriteFile(target, data, 0o644); err != nil {
+	if err := m.writeFile(target, data); err != nil {
 		m.msg = m.t("msg.duplicate_failed", err.Error())
 		return
 	}

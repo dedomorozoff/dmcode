@@ -1019,6 +1019,17 @@ func (m *uiModel) ensureEditor() tea.Cmd {
 		},
 		View: m.chatFrame,
 	}
+	// A file saved in the editor is the session's change like any other: the
+	// CHANGES panel counts it and the undo journal can put it back. Before
+	// this hook the editor wrote straight through os.WriteFile — invisible to
+	// the tally and to ctrl+z, which is the one-writer rule with a hole in it.
+	// No separate journal group is opened: a save made between turns belongs
+	// to the turn the user is working in, so undoing that turn takes it back
+	// together with what the agent wrote, in the right order.
+	ed.OnWrite = func(rec editor.WriteRecord) {
+		dmtools.RecordChange(rec.Path, rec.Before, rec.After)
+		dmtools.RecordWrite(rec.Path, rec.Before, rec.Existed)
+	}
 	m.ed = &ed
 	return ed.Init()
 }

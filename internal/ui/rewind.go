@@ -80,7 +80,11 @@ func (m *uiModel) rewindAs(mode rewindMode) {
 		return
 	}
 	if mode != rewindFiles {
-		if !m.rewindConversation() {
+		// ctrl+z in the chat with no turn to cut is still the undo for a file
+		// saved in the editor: the journal holds it and nothing else does, so
+		// the rewind goes on to the files half instead of refusing.
+		nothingToCut := mode == rewindBoth && len(m.promptMarks) == 0 && dmtools.HasJournal()
+		if !nothingToCut && !m.rewindConversation() {
 			return
 		}
 	}

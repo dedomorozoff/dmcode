@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/hinshun/vt10x"
 
+	"github.com/dedomorozoff/dmcode/internal/atomicfile"
 	"github.com/dedomorozoff/dmcode/internal/editor/buffer"
 	"github.com/dedomorozoff/dmcode/internal/editor/config"
 	"github.com/dedomorozoff/dmcode/internal/editor/events"
@@ -303,7 +304,14 @@ type Model struct {
 	// Host carries the callbacks chat mode calls back into. It is set once at
 	// embed time and never touched by the editor itself.
 	Host *Host
-	g    glyphSet // active render glyphs (unicode or ASCII fallback)
+	// OnWrite, when set by an embedder, is told about every file the editor
+	// writes or removes: the save/duplicate/plugin routes all report here.
+	// dmcode's TUI wires it to the session's change tally and undo journal —
+	// without it the panel counted only what the agent wrote and ctrl+z put
+	// none of the editor's saves back. A standalone editor leaves it nil and
+	// still writes through atomicfile.
+	OnWrite func(WriteRecord)
+	g       glyphSet // active render glyphs (unicode or ASCII fallback)
 	// syn is the syntax highlighter owned by the model. It was a package-level
 	// variable in internal/syntax, written from Update on config hot-reload
 	// and read while rendering; keeping it here removes that global mutable.
@@ -851,7 +859,7 @@ func (m *Model) openConfigFile() {
 			"# dir = plugins\n" +
 			"# branch = main\n"
 		_ = os.MkdirAll(filepath.Dir(path), 0o755)
-		_ = os.WriteFile(path, []byte(content), 0o644)
+		_ = m.writeFile(path, []byte(content))
 	}
 	m.openPath(path)
 	m.msg = m.t("msg.edit_config")
@@ -1069,7 +1077,6 @@ func (m *Model) handleSavePrompt(msg tea.KeyPressMsg) tea.Cmd {
 		if raw != "" {
 			path := normalizePath(m.baseDir(), raw)
 			t := m.cur()
-			t.path = path
 			if m.watcher != nil {
 				if err := m.watcher.Watch(path); err != nil {
 					m.msg = m.t("msg.watch_failed", path, err.Error())
@@ -1079,10 +1086,11 @@ func (m *Model) handleSavePrompt(msg tea.KeyPressMsg) tea.Cmd {
 			if t.lineEnding == "crlf" {
 				text = strings.ReplaceAll(text, "\n", "\r\n")
 			}
-			if err := os.WriteFile(t.path, []byte(text), 0o644); err != nil {
+			if err := m.writeFile(path, []byte(text)); err != nil {
 				m.msg = m.t("msg.save_failed", err.Error())
 				return nil
 			}
+			t.path = path
 			t.buf.MarkSaved()
 			m.msg = m.t("msg.saved")
 			if m.pendingQuit {
@@ -2057,6 +2065,17 @@ type Host struct {
 	View func(width, height int) []string
 }
 
+// WriteRecord is one file the editor wrote or removed, reported to OnWrite.
+// Before is what the file held before the call and After what it holds now;
+// Existed distinguishes a file that was created from an empty one that was
+// already there, and an empty After is a removal.
+type WriteRecord struct {
+	Path    string
+	Before  string
+	After   string
+	Existed bool
+}
+
 // OwnsMsg reports whether the message is one of the editor's own lifecycle
 // events — terminal output, file watches, LSP diagnostics, git transfers —
 // that the embedded editor consumes no matter which mode is on screen. The
@@ -2260,7 +2279,7 @@ func (m *Model) saveActive() {
 	if t.lineEnding == "crlf" {
 		text = strings.ReplaceAll(text, "\n", "\r\n")
 	}
-	if err := os.WriteFile(t.path, []byte(text), 0o644); err != nil {
+	if err := m.writeFile(t.path, []byte(text)); err != nil {
 		m.msg = m.t("msg.save_failed", err.Error())
 		return
 	}
@@ -2269,6 +2288,55 @@ func (m *Model) saveActive() {
 	if m.plugins != nil {
 		m.plugins.Emit(m, "save")
 	}
+}
+
+// writeFile writes data to path through the atomic writer and tells OnWrite
+// what the file held before. Every write the editor makes — ctrl+s, save-as,
+// creating a config, duplicating a tree entry, installing a plugin — goes
+// through here, so none of them can reach disk without being counted and
+// journaled (see the one-writer rule in AGENTS.md).
+//
+// A save whose content equals what is already on disk touches nothing: the
+// mtime stays and the journal does not grow a group for a ctrl+s that changed
+// no byte.
+func (m *Model) writeFile(path string, data []byte) error {
+	beforeBytes, err := os.ReadFile(path)
+	existed := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		// What is being replaced cannot be read, so the undo journal could not
+		// put it back. Refusing is the honest answer; the old os.WriteFile
+		// would have written over a file it never read.
+		return err
+	}
+	if existed && string(beforeBytes) == string(data) {
+		return nil
+	}
+	if err := atomicfile.Write(path, data); err != nil {
+		return err
+	}
+	if m.OnWrite != nil {
+		before := ""
+		if existed {
+			before = string(beforeBytes)
+		}
+		m.OnWrite(WriteRecord{Path: path, Before: before, After: string(data), Existed: existed})
+	}
+	return nil
+}
+
+// removeFile deletes path and reports the content it held so the write can be
+// undone: a plugin uninstall is the one removal the editor drives itself, and
+// a journal that could not put it back would make "everything is undoable"
+// false for the store's own button.
+func (m *Model) removeFile(path string) error {
+	before, readErr := os.ReadFile(path)
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if readErr == nil && m.OnWrite != nil {
+		m.OnWrite(WriteRecord{Path: path, Before: string(before), After: "", Existed: true})
+	}
+	return nil
 }
 
 func (m *Model) clampScroll() {
