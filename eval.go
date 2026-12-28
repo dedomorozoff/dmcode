@@ -28,6 +28,7 @@ func runEval(args []string) error {
 	noSave := fs.Bool("no-save", false, "do not write a result file")
 	binary := fs.String("binary", "", "dmcode binary to run (default: this executable)")
 	keep := fs.Bool("keep-work", false, "keep temporary task workspaces for inspection")
+	delay := fs.Duration("delay", 0, "pause between tasks, e.g. 75s, for a rate-limited endpoint")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -51,6 +52,7 @@ func runEval(args []string) error {
 		Commit:    evalCommit(*suite),
 		TaskID:    *taskID,
 		KeepWork:  *keep,
+		Delay:     *delay,
 	})
 	if err != nil {
 		return err

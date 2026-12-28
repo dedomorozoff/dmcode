@@ -368,6 +368,31 @@ func TestRunSuiteLeavesFixtureUntouchedAndCopiesFresh(t *testing.T) {
 	}
 }
 
+func TestRunSuitePacesTasksWhenDelayIsSet(t *testing.T) {
+	suite := t.TempDir()
+	body := `{"prompt":"x","budget":{"max_turns":1,"timeout_seconds":30},"checks":[{"name":"ok","command":"go version"}]}`
+	writeTask(t, suite, "a", body, map[string]string{"go.mod": sumFixtureGoMod})
+	writeTask(t, suite, "b", body, map[string]string{"go.mod": sumFixtureGoMod})
+
+	var starts []time.Time
+	res, err := RunSuite(context.Background(), suite, Options{
+		Delay: 80 * time.Millisecond,
+		Runner: func(ctx context.Context, in AgentInput) AgentOutcome {
+			starts = append(starts, time.Now())
+			return AgentOutcome{Model: "m"}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tasks) != 2 || len(starts) != 2 {
+		t.Fatalf("tasks = %d, starts = %d", len(res.Tasks), len(starts))
+	}
+	if gap := starts[1].Sub(starts[0]); gap < 75*time.Millisecond {
+		t.Errorf("tasks started %v apart, want the configured delay", gap)
+	}
+}
+
 func TestRunSuiteUnknownTaskFilter(t *testing.T) {
 	suite := t.TempDir()
 	writeTask(t, suite, "one", `{"prompt":"x","budget":{"max_turns":1,"timeout_seconds":1},"checks":[{"command":"go version"}]}`, map[string]string{"go.mod": sumFixtureGoMod})

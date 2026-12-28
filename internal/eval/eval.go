@@ -61,6 +61,10 @@ type Options struct {
 	// KeepWork leaves the temporary workspaces behind (for debugging) instead
 	// of removing them at the end.
 	KeepWork bool
+	// Delay pauses between tasks. Endpoints with a requests-per-minute limit
+	// reject a suite that sends every task back to back; the pause keeps a
+	// baseline honest instead of turning a rate limit into missing answers.
+	Delay time.Duration
 	// Now is the timestamp recorded in the result. Zero means time.Now().
 	Now time.Time
 }
@@ -162,9 +166,18 @@ func RunSuite(ctx context.Context, suiteDir string, opts Options) (SuiteResult, 
 		Commit: commit,
 		Total:  len(tasks),
 	}
-	for _, task := range tasks {
+	for i, task := range tasks {
 		if err := ctx.Err(); err != nil {
 			return SuiteResult{}, err
+		}
+		if i > 0 && opts.Delay > 0 {
+			timer := time.NewTimer(opts.Delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return SuiteResult{}, ctx.Err()
+			case <-timer.C:
+			}
 		}
 		tr, model := runTask(ctx, runner, task, base)
 		if result.Model == "" && model != "" {

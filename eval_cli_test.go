@@ -12,6 +12,7 @@ import (
 func TestRunEvalRejectsBadArgumentsBeforeRunning(t *testing.T) {
 	cases := [][]string{
 		{"--output-format", "xml"},
+		{"--delay", "nope"},
 		{"--no-save", "extra"},
 		{"--unknown-flag"},
 	}

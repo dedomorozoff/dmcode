@@ -1363,6 +1363,7 @@ copy or the user's sessions, checkpoints, audit log or trust file.
 make eval
 dmcode eval --suite evals --output-format json
 dmcode eval --task fix-sum-bounds --no-save
+dmcode eval --delay 75s          # pause between tasks on a rate-limited endpoint
 ```
 
 The result records pass/fail, model calls, prompt and completion tokens, time,

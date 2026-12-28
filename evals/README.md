@@ -36,6 +36,8 @@ Options:
 - `--no-save` — do not write a result file
 - `--binary <path>` — dmcode binary to run (default: the running executable)
 - `--keep-work` — keep the temporary task workspaces for inspection
+- `--delay <duration>` — pause between tasks (e.g. `75s`) for an endpoint with a
+  requests-per-minute limit
 
 Each task is copied to a fresh temporary directory and run there with a
 throwaway dmcode state directory (`DMCODE_SESSIONS_DIR`,
