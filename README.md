@@ -267,6 +267,14 @@ duration and an error excerpt, drawn as its own block under the answer. The
 agent instruction asks it to verify before reporting a code change and to say
 what verify said; for docs or a trivial edit it says why no check was run.
 
+`/auto_verify` sets what happens after a successful `write_file`, `edit_file` or
+`apply_patch`: `off` (the default) does nothing; `ask` attaches a reminder
+naming the project's fast checks and asks the agent to run `verify`; `always`
+runs the fast checks immediately (for this repository `go vet ./...`, plus lint
+and typecheck scripts when `package.json` declares them) and attaches their
+result to the edit, drawn in the transcript under the change. Heavy test suites
+are never started automatically: they remain the agent's or the user's call.
+
 The shell is not a sandbox: it reaches anything you can. A short list of
 catastrophic commands is refused outright — a recursive delete of a root
 directory, a format, a raw write to a device, a force push, a forced clean, a

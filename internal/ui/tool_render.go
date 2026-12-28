@@ -74,7 +74,11 @@ func renderToolResponseFull(fr *genai.FunctionResponse) (summary, full, diff str
 	if m := resp; m != nil {
 		if d, ok := m["diff"].(string); ok && d != "" {
 			diff = d
-			resp = cloneWithout(resp, "diff")
+			// The diff stays in resp for the shape renderer: writeOrEdit tells a
+			// changed file from a no-op edit by its presence, and removing it
+			// here made every real edit summary read "no change to the file".
+			// No case prints the diff field itself, because the transcript draws
+			// it as its own block from the returned value.
 		}
 	}
 	summary = renderToolResult(resp)
@@ -586,10 +590,17 @@ func splitCommandOutcome(out string) (body, outcome string) {
 // been taken out. A no-op edit leaves no diff, and "no change" is the finding —
 // writing it as a success would be reporting a change that did not happen.
 func writeOrEdit(resp map[string]any, c caps, head string) string {
-	if _, ok := resp["diff"]; !ok {
-		return lines(head+" — no change to the file", "")
+	out := lines(head, "")
+	if d, _ := resp["diff"].(string); d == "" {
+		out = lines(head+" — no change to the file", "")
 	}
-	return lines(head, "")
+	if av, ok := resp["auto_verify"].(map[string]any); ok {
+		out = lines(out, verifyResults(av, c))
+	}
+	if hint := str(resp, "auto_verify_hint"); hint != "" {
+		out = lines(out, hint)
+	}
+	return out
 }
 
 // generic is the fallback for a shape nobody has a case for, which in practice

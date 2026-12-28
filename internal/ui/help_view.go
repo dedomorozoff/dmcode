@@ -147,6 +147,7 @@ func (m *uiModel) helpRows(inner int) []string {
 	entry("/lang", "interface language")
 	entry("/trust", "workspace trust status (/trust trust, /trust revoke)")
 	entry("/audit [n]", "recent tool calls from this session's local audit log")
+	entry("/auto_verify [off|ask|always]", "run fast project checks after edits")
 	entry("/debug", "transcript diagnostics")
 	entry("/help", "print this reference to the transcript")
 	entry("/quit", "exit dmcode")

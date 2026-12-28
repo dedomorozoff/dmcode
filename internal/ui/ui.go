@@ -1396,6 +1396,10 @@ func (m *uiModel) builtinCommands() []command {
 			m.showAudit("")
 			return nil
 		}},
+		{name: "auto_verify", desc: i18n.T("run fast checks after edits (off, ask, always)"), run: func(m *uiModel) tea.Cmd {
+			m.showAutoVerify("")
+			return nil
+		}},
 		{name: "help", desc: i18n.T("show the hotkeys"), run: func(m *uiModel) tea.Cmd {
 			m.history = append(m.history,
 				line{kindSys, i18n.T("ctrl+p — commands · ctrl+b — panel · ctrl+y — copy reply · ctrl+l — clear · ctrl+n — new session")},
@@ -2357,6 +2361,10 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if arg, ok := commandArg(text, "/audit"); ok {
 				m.showAudit(arg)
+				return m, nil
+			}
+			if arg, ok := commandArg(text, "/auto_verify"); ok {
+				m.showAutoVerify(arg)
 				return m, nil
 			}
 			if arg, ok := commandArg(text, "/resume"); ok {

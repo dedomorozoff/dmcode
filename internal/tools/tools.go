@@ -457,9 +457,11 @@ type writeFileArgs struct {
 	ExpectedHash string `json:"expected_hash,omitempty" jsonschema:"The hash read_file returned for the version you edited. When given, the write is refused if the file changed since that read, so a concurrent edit is not overwritten."`
 }
 type writeFileResult struct {
-	BytesWritten int    `json:"bytes_written"`
-	Diff         string `json:"diff,omitempty"`
-	Diagnostics  string `json:"diagnostics,omitempty"`
+	BytesWritten   int           `json:"bytes_written"`
+	Diff           string        `json:"diff,omitempty"`
+	Diagnostics    string        `json:"diagnostics,omitempty"`
+	AutoVerify     *verifyResult `json:"auto_verify,omitempty"`
+	AutoVerifyHint string        `json:"auto_verify_hint,omitempty"`
 }
 
 func writeFile(ctx agent.Context, in writeFileArgs) (writeFileResult, error) {
@@ -509,10 +511,14 @@ func writeFileCtx(ctx context.Context, in writeFileArgs) (writeFileResult, error
 	if err != nil {
 		return writeFileResult{}, err
 	}
+	diags := lspNote(ctx, path)
+	av, hint := autoVerifyAfterWrite()
 	return writeFileResult{
-		BytesWritten: len(in.Content),
-		Diff:         DiffBlock(in.Path, before, in.Content),
-		Diagnostics:  lspNote(ctx, path),
+		BytesWritten:   len(in.Content),
+		Diff:           DiffBlock(in.Path, before, in.Content),
+		Diagnostics:    diags,
+		AutoVerify:     av,
+		AutoVerifyHint: hint,
 	}, nil
 }
 
@@ -578,9 +584,11 @@ type editFileArgs struct {
 	ExpectedHash string     `json:"expected_hash,omitempty" jsonschema:"The hash read_file returned for the version you are editing. When given, the edit is refused if the file changed since that read, so a concurrent edit is not overwritten."`
 }
 type editFileResult struct {
-	Replacements int    `json:"replacements"`
-	Diff         string `json:"diff,omitempty"`
-	Diagnostics  string `json:"diagnostics,omitempty"`
+	Replacements   int           `json:"replacements"`
+	Diff           string        `json:"diff,omitempty"`
+	Diagnostics    string        `json:"diagnostics,omitempty"`
+	AutoVerify     *verifyResult `json:"auto_verify,omitempty"`
+	AutoVerifyHint string        `json:"auto_verify_hint,omitempty"`
 }
 
 func editFile(ctx agent.Context, in editFileArgs) (editFileResult, error) {
@@ -613,7 +621,15 @@ func editFileCtx(ctx context.Context, in editFileArgs) (editFileResult, error) {
 		if err != nil {
 			return editFileResult{}, err
 		}
-		return editFileResult{Replacements: reps, Diff: DiffBlock(in.Path, before, content), Diagnostics: lspNote(ctx, path)}, nil
+		diags := lspNote(ctx, path)
+		av, hint := autoVerifyAfterWrite()
+		return editFileResult{
+			Replacements:   reps,
+			Diff:           DiffBlock(in.Path, before, content),
+			Diagnostics:    diags,
+			AutoVerify:     av,
+			AutoVerifyHint: hint,
+		}, nil
 	}
 
 	// The batch form works on the in-memory copy and writes only when every

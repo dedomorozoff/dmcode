@@ -98,6 +98,9 @@ func TestRenderToolResponsePullsTheDiffOut(t *testing.T) {
 	if strings.Contains(summary, "diff") || strings.Contains(summary, "x") {
 		t.Fatalf("the summary still carries the diff: %s", summary)
 	}
+	if strings.Contains(summary, "no change") {
+		t.Fatalf("a changed file was reported as unchanged once its diff was pulled out: %s", summary)
+	}
 
 	// A result without a diff still says what happened, and says it in words.
 	plain := &genai.FunctionResponse{Response: map[string]any{"replacements": 1}}

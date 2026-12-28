@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/adk/v2/agent"
 
+	"github.com/dedomorozoff/dmcode/internal/settings"
 	"github.com/dedomorozoff/dmcode/internal/verify"
 )
 
@@ -64,6 +65,13 @@ func verifyTool(_ agent.Context, in verifyArgs) (verifyResult, error) {
 			}, nil
 		}
 	}
+	return runVerifyCommands(cmds, timeout), nil
+}
+
+// runVerifyCommands runs each command through the same gate, sandbox and
+// deadline as verifyTool and totals the verdicts. Auto-verify reuses it so the
+// checks after an edit and a manual verify call cannot disagree.
+func runVerifyCommands(cmds []verify.Command, timeout time.Duration) verifyResult {
 	res := verifyResult{OK: true}
 	for _, c := range cmds {
 		if r, ok := refuseCommand(c.Command); ok {
@@ -84,7 +92,43 @@ func verifyTool(_ agent.Context, in verifyArgs) (verifyResult, error) {
 			res.OK = false
 		}
 	}
-	return res, nil
+	return res
+}
+
+// autoVerifyAfterWrite applies the auto_verify setting after a successful
+// edit. "always" runs the project's fast checks (the ones Detect marks Fast:
+// go vet, lint and typecheck scripts) and returns their result; "ask" returns
+// a hint naming the fast checks and tells the agent to run verify itself;
+// "off", the default, and a project with no fast check return nothing. Heavy
+// tests are never started here: they stay the agent's or the user's decision.
+func autoVerifyAfterWrite() (*verifyResult, string) {
+	st, err := settings.Load()
+	if err != nil {
+		return nil, ""
+	}
+	mode := settings.NormalizeAutoVerify(st.AutoVerify)
+	if mode == settings.AutoVerifyOff {
+		return nil, ""
+	}
+	var fast []verify.Command
+	for _, c := range verify.Detect(Root()) {
+		if c.Fast {
+			fast = append(fast, c)
+		}
+	}
+	if len(fast) == 0 {
+		return nil, ""
+	}
+	if mode == settings.AutoVerifyAsk {
+		names := make([]string, 0, len(fast))
+		for _, c := range fast {
+			names = append(names, c.Command)
+		}
+		return nil, "fast checks are available for this project (" + strings.Join(names, ", ") +
+			"); run verify to check this edit before reporting it. Heavy tests are your call."
+	}
+	res := runVerifyCommands(fast, 60*time.Second)
+	return &res, ""
 }
 
 func runVerifyCommand(c verify.Command, timeout time.Duration) verifyCommandResult {

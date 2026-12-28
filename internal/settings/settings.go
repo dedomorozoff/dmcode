@@ -38,6 +38,28 @@ type S struct {
 	// SandboxNet allows network access inside an active profile.
 	Sandbox    string `json:"sandbox,omitempty"`
 	SandboxNet bool   `json:"sandbox_net,omitempty"`
+	// AutoVerify is what happens after a successful edit: "off" (default) does
+	// nothing, "ask" adds a reminder to run verify, "always" runs the project's
+	// fast checks and attaches their result to the edit.
+	AutoVerify string `json:"auto_verify,omitempty"`
+}
+
+// Auto-verify modes. The empty setting means off.
+const (
+	AutoVerifyOff    = "off"
+	AutoVerifyAsk    = "ask"
+	AutoVerifyAlways = "always"
+)
+
+// NormalizeAutoVerify maps a user-supplied mode to one of the three spellings;
+// anything unrecognised falls back to off rather than to a guessed mode.
+func NormalizeAutoVerify(s string) string {
+	switch s {
+	case AutoVerifyAsk, AutoVerifyAlways:
+		return s
+	default:
+		return AutoVerifyOff
+	}
 }
 
 var (

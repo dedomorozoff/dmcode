@@ -95,9 +95,11 @@ type applyPatchArgs struct {
 }
 
 type applyPatchResult struct {
-	Files       []string `json:"files"`
-	Diffs       string   `json:"diffs,omitempty"`
-	Diagnostics string   `json:"diagnostics,omitempty"`
+	Files          []string      `json:"files"`
+	Diffs          string        `json:"diffs,omitempty"`
+	Diagnostics    string        `json:"diagnostics,omitempty"`
+	AutoVerify     *verifyResult `json:"auto_verify,omitempty"`
+	AutoVerifyHint string        `json:"auto_verify_hint,omitempty"`
 }
 
 type patchPlan struct {
@@ -194,6 +196,7 @@ func applyPatch(ctx agent.Context, in applyPatchArgs) (applyPatchResult, error) 
 		diffs.WriteString(DiffBlock(p.rel, string(p.old), string(p.new)))
 	}
 	out.Diffs = diffs.String()
+	changed := len(written) > 0
 	// A patch can name ten files, so the note is asked for at most the first
 	// three that were actually written: a diagnostics block longer than the
 	// diff would bury the change the model asked for.
@@ -201,6 +204,9 @@ func applyPatch(ctx agent.Context, in applyPatchArgs) (applyPatchResult, error) 
 		written = written[:3]
 	}
 	out.Diagnostics = lspNote(ctx, written...)
+	if changed {
+		out.AutoVerify, out.AutoVerifyHint = autoVerifyAfterWrite()
+	}
 	return out, nil
 }
 
