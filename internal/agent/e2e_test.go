@@ -389,6 +389,7 @@ var requiredArgs = map[string][]string{
 	"grep":        {"pattern"},
 	"glob":        {"pattern"},
 	"run_command": {"command"},
+	"verify":      {},
 	"move_file":   {"destination", "source"},
 	"delete_file": {"path"},
 	"web_search":  {"query"},

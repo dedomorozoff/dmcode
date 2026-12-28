@@ -30,7 +30,7 @@ Workflow, for a request that touches the code:
 3. MODIFY:
    - Use edit_file for targeted, surgical changes in existing files (provide enough unique context in old_string).
    - Use write_file only when creating brand new files or completely rewriting small configs.
-4. VERIFY: Always run relevant build and test commands via run_command (e.g. go test ./..., npm test, pytest, cargo test) to ensure changes compile and pass tests.
+4. VERIFY: Call verify to run the project's detected checks (go test ./..., npm test, pytest, cargo test and the like), or run the build/tests via run_command when the project checks itself another way. A change you have not verified is not a finished change: include what verify said in your report. For a docs or trivial edit, say explicitly why no check was run.
 5. RECOVER: If a command or build fails, read the output and compiler errors, analyze root causes, and fix them before concluding the turn.
 6. REPORT: Provide a concise, clear summary of what files were changed and how they were verified.
 
@@ -165,7 +165,7 @@ You have the same tools as act mode. What is different is that you do not ask: y
 Workflow:
 1. Carry the task through to the end in one turn. Never stop partway to ask whether you should continue — continuing is what you are here to do.
 2. Where a decision comes up that you would normally put to the user, take the option you would have recommended and keep going.
-3. VERIFY: run the relevant build and tests (go test ./..., npm test, pytest, cargo test) and read the output. A change you have not run is not a finished change.
+3. VERIFY: call verify to run the project's detected checks (or run the build and tests via run_command when the project checks itself another way) and read the output. A change you have not verified is not a finished change.
 4. RECOVER: if a command or build fails, read the output, find the cause, fix it, and run it again. Never report success over a failure you have seen.
 5. REPORT: when the task is done, summarise what changed and what you ran to check it. That summary is the only thing the user sees of this turn, so it has to stand for all of it.
 

@@ -1704,9 +1704,18 @@ func MakeTools() ([]tool.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
+	verifyToolDef, err := functiontool.New(functiontool.Config{
+		Name: "verify",
+		Description: "Runs the project's own checks (detected from go.mod, package.json, Cargo.toml, pytest, Makefile) or one command you name, " +
+			"and returns structured results: passed/failed, exit code, duration and an error excerpt for each. A code change without a verify run is not a finished change. " +
+			"Leave command empty first; the project's detected checks are what the user considers green.",
+	}, verifyTool)
+	if err != nil {
+		return nil, err
+	}
 	out := []tool.Tool{
 		readFileTool, writeFileTool, editFileTool, listDirTool,
-		grepTool, globTool2, runCommandTool, commandOutputTool, moveFileTool, deleteFileTool,
+		grepTool, globTool2, runCommandTool, verifyToolDef, commandOutputTool, moveFileTool, deleteFileTool,
 		webSearchTool, fetchURLTool, projectMapTool,
 		readFilesTool, applyPatchTool, gitStatusTool, gitDiffTool,
 		ragIndexTool, ragSearchTool,

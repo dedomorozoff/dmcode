@@ -60,6 +60,7 @@ var classes = map[string]Class{
 	// The shell. The command is the resource, which is what makes
 	// `git push*` a rule somebody can write.
 	"run_command":    {Action: Shell, Args: []string{"command"}},
+	"verify":         {Action: Shell, Args: []string{"command"}},
 	"command_output": {Action: Shell},
 
 	"web_search": {Action: Web, Args: []string{"query"}},

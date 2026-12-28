@@ -234,6 +234,9 @@ func renderToolResultBody(resp map[string]any, uncapped bool) string {
 	case hasAny(resp, "hits"):
 		return webSearch(resp, c)
 
+	case hasAll(resp, "passed", "failed"):
+		return verifyResults(resp, c)
+
 	case hasAny(resp, "report"):
 		return subAgent(resp, c)
 
@@ -259,6 +262,62 @@ func renderToolResultBody(resp map[string]any, uncapped bool) string {
 // ---------------------------------------------------------------------------
 // One shape at a time
 // ---------------------------------------------------------------------------
+
+// verifyResults draws the checks under an answer in the transcript: one line
+// per check with its verdict, how long it took and the failure excerpt when it
+// failed. The result of a check is the thing that says whether the turn is
+// finished, so it must be visible without opening the JSON.
+func verifyResults(resp map[string]any, c caps) string {
+	passed, failed := intOf(resp, "passed"), intOf(resp, "failed")
+	head := i18n.T("checks passed")
+	if failed > 0 {
+		head = fmt.Sprintf("%d %s, %d %s", passed, i18n.T("passed"), failed, i18n.T("failed"))
+	} else if passed == 0 {
+		head = i18n.T("no checks were run")
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	if note := str(resp, "note"); note != "" {
+		b.WriteString("\n")
+		b.WriteString(note)
+	}
+	raw, _ := resp["commands"].([]any)
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		cmd := str(m, "command")
+		mark := "✓"
+		if okFlag, _ := m["ok"].(bool); !okFlag {
+			mark = "✗"
+		}
+		line := fmt.Sprintf("%s %s", mark, cmd)
+		if ms := intOf(m, "duration_ms"); ms > 0 {
+			line += fmt.Sprintf(" (%dms)", ms)
+		}
+		b.WriteString("\n")
+		b.WriteString(line)
+		if ex := str(m, "error_excerpt"); ex != "" {
+			b.WriteString("\n")
+			b.WriteString(indentLines(ex, 2))
+		}
+		if n := str(m, "note"); n != "" {
+			b.WriteString("\n  ")
+			b.WriteString(n)
+		}
+	}
+	return c.block("", b.String())
+}
+
+func indentLines(text string, spaces int) string {
+	prefix := strings.Repeat(" ", spaces)
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	for i := range lines {
+		lines[i] = prefix + lines[i]
+	}
+	return strings.Join(lines, "\n")
+}
 
 // paged renders the three tools that share a shape: grep, glob and list_dir all
 // return one newline-joined string plus the same five page numbers. What differs

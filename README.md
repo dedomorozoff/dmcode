@@ -196,7 +196,7 @@ restart offer with a larger `-c` remains the answer.
 
 The agent works on files and a shell, rather than just talking:
 
-`read_file` · `read_files` · `write_file` · `edit_file` · `apply_patch` · `list_dir` · `grep` · `glob` · `run_command` · `command_output` · `move_file` · `delete_file` · `project_map` · `git_status` · `git_diff` · `rag_index` · `rag_search` · `skill` · `lsp_diagnostics` · `lsp_definition` · `lsp_references`
+`read_file` · `read_files` · `write_file` · `edit_file` · `apply_patch` · `list_dir` · `grep` · `glob` · `run_command` · `verify` · `command_output` · `move_file` · `delete_file` · `project_map` · `git_status` · `git_diff` · `rag_index` · `rag_search` · `skill` · `lsp_diagnostics` · `lsp_definition` · `lsp_references`
 
 `project_map` is the one to reach for first. It answers "what is this project"
 in a single call — the directory tree, the languages it is written in, and the
@@ -250,6 +250,15 @@ started in the background: it returns a handle at once, and `command_output`
 tells the agent what it has printed and whether it has finished. The output is
 the *tail* of what the command printed, because a build's failure is at the
 end. A command started this way is stopped when dmcode exits.
+
+`verify` runs the checks the project already declares — detected from
+`go.mod` (`go test ./...`, `go vet ./...`), `package.json` (`npm test`, lint and
+typecheck scripts), `Cargo.toml`, pytest configuration and a `test` target in a
+Makefile — or one command the agent names, through the same gate and sandbox as
+`run_command`. The answer is structured: pass/fail per check, exit code,
+duration and an error excerpt, drawn as its own block under the answer. The
+agent instruction asks it to verify before reporting a code change and to say
+what verify said; for docs or a trivial edit it says why no check was run.
 
 The shell is not a sandbox: it reaches anything you can. A short list of
 catastrophic commands is refused outright — a recursive delete of a root
