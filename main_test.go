@@ -2,10 +2,25 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/tool"
+	"google.golang.org/adk/v2/tool/toolutils"
+	"google.golang.org/genai"
+
+	"github.com/dedomorozoff/dmcode/internal/audit"
+	"github.com/dedomorozoff/dmcode/internal/budget"
+	"github.com/dedomorozoff/dmcode/internal/perm"
+	"github.com/dedomorozoff/dmcode/internal/redact"
+	"github.com/dedomorozoff/dmcode/internal/toolerr"
 )
 
 // The usage a shell sees is the only place -s can be discovered: it is taken
@@ -146,4 +161,118 @@ func TestExitCodeSeparatesThePolicyFromAFailure(t *testing.T) {
 	if got := exitCode(wrapped); got != 2 {
 		t.Errorf("a wrapped refusal exits %d, want 2", got)
 	}
+}
+
+type decorateFakeTool struct {
+	name  string
+	calls int
+	err   error
+}
+
+func (f *decorateFakeTool) Name() string        { return f.name }
+func (f *decorateFakeTool) Description() string { return "fake tool" }
+func (f *decorateFakeTool) IsLongRunning() bool { return false }
+func (f *decorateFakeTool) Declaration() *genai.FunctionDeclaration {
+	return &genai.FunctionDeclaration{Name: f.name}
+}
+func (f *decorateFakeTool) ProcessRequest(_ agent.Context, req *model.LLMRequest) error {
+	return toolutils.PackTool(req, f)
+}
+func (f *decorateFakeTool) Run(_ agent.Context, _ any) (map[string]any, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func decorateTestPolicy(t *testing.T, body string) *perm.Set {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "permissions.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := perm.Load("", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// decorateToolSet is the one place main builds the chain every set uses. It is
+// easy to get the order wrong in a way that compiles and only shows up as a
+// bypassed rule or an unredacted secret, so this pins the behavior end to end:
+// a denied call is audited as deny without reaching the tool, a tool error is
+// classified inside the audit record, and ProcessRequest packs the outermost
+// layer rather than a bare tool.
+func TestDecorateToolSetAppliesTheWholeChain(t *testing.T) {
+	t.Setenv(audit.EnvDir, t.TempDir())
+	redact.Reset()
+	t.Cleanup(redact.Reset)
+	audit.SetSession("decorate-test")
+	t.Cleanup(func() { audit.SetSession("") })
+
+	t.Run("denied call is audited and never runs", func(t *testing.T) {
+		inner := &decorateFakeTool{name: "run_command"}
+		policy := decorateTestPolicy(t, `{"rules":[{"action":"shell","resource":"rm *","effect":"deny"}]}`)
+		ts, err := decorateToolSet([]tool.Tool{inner}, budget.New(), policy, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := ts[0].(interface {
+			Run(agent.Context, any) (map[string]any, error)
+		}).Run(nil, map[string]any{"command": "rm -rf ./tmp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inner.calls != 0 {
+			t.Errorf("the denied tool ran %d times", inner.calls)
+		}
+		if out["denied"] == nil || out["do_not_retry"] != true {
+			t.Errorf("expected a refusal result, got %v", out)
+		}
+		recs, err := audit.Tail("decorate-test", 10)
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("audit tail = %v, %v; want one record", recs, err)
+		}
+		if recs[0].Tool != "run_command" || recs[0].Decision != "deny" {
+			t.Errorf("audit record = %+v, want tool run_command decision deny", recs[0])
+		}
+	})
+
+	t.Run("tool error is classified and audited", func(t *testing.T) {
+		inner := &decorateFakeTool{name: "run_command", err: errors.New("open x: permission denied")}
+		policy := decorateTestPolicy(t, `{"rules":[{"action":"shell","resource":"echo*","effect":"allow"}]}`)
+		ts, err := decorateToolSet([]tool.Tool{inner}, budget.New(), policy, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := &model.LLMRequest{}
+		if err := ts[0].(interface {
+			ProcessRequest(agent.Context, *model.LLMRequest) error
+		}).ProcessRequest(nil, req); err != nil {
+			t.Fatal(err)
+		}
+		packed, ok := req.Tools["run_command"].(interface {
+			Run(agent.Context, any) (map[string]any, error)
+		})
+		if !ok {
+			t.Fatalf("request carried %T, want a runnable tool", req.Tools["run_command"])
+		}
+		out, err := packed.Run(nil, map[string]any{"command": "echo hi"})
+		if err != nil {
+			t.Fatalf("the classifier should turn a tool error into a result: %v", err)
+		}
+		if out["error_category"] != toolerr.Permission {
+			t.Errorf("error_category = %v, want %q (out=%v)", out["error_category"], toolerr.Permission, out)
+		}
+		recs, err := audit.Tail("decorate-test", 10)
+		if err != nil || len(recs) != 2 {
+			t.Fatalf("audit tail = %v, %v; want two records", recs, err)
+		}
+		last := recs[len(recs)-1]
+		if last.Decision != "error" || !strings.Contains(last.Reason, "permission denied") {
+			t.Errorf("audit record = %+v", last)
+		}
+	})
 }

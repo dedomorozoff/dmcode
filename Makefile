@@ -66,6 +66,12 @@ smoke: build
 	DMCODE_SMOKE_BIN="$(abspath $(DIST)/$(BINARY)$(shell go env GOEXE))" \
 		go test . -run TestSmokeBinary -count=1 -v
 
+# Run the eval suite through the built binary. Results are written under
+# evals/results/ with the date, model and commit; --output-format json prints
+# the same object on stdout for a script.
+eval: build
+	"$(abspath $(DIST)/$(BINARY)$(shell go env GOEXE))" eval --suite evals --output-format json
+
 fmt:
 	go fmt ./...
 

@@ -43,9 +43,9 @@ type verifyResult struct {
 // verifyTool runs the checks the project declares — or one command the agent
 // names — and reports what happened in the shape the transcript draws: passed,
 // failed, exit code, duration and an error excerpt. It is not a second shell:
-// the command runs through the same sandbox, the same refusal gate and the
-// same deadline as run_command.
-func verifyTool(_ agent.Context, in verifyArgs) (verifyResult, error) {
+// the command runs through the same sandbox, the same refusal gate, the same
+// permission policy and the same deadline as run_command.
+func verifyTool(ctx agent.Context, in verifyArgs) (verifyResult, error) {
 	timeout := time.Duration(in.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 120 * time.Second
@@ -53,9 +53,14 @@ func verifyTool(_ agent.Context, in verifyArgs) (verifyResult, error) {
 	if timeout > 10*time.Minute {
 		timeout = 10 * time.Minute
 	}
+	cctx := context.Background()
+	if ctx != nil {
+		cctx = ctx
+	}
 	var cmds []verify.Command
-	if c := strings.TrimSpace(in.Command); c != "" {
-		cmds = []verify.Command{{Command: c, Kind: "explicit"}}
+	explicit := strings.TrimSpace(in.Command) != ""
+	if explicit {
+		cmds = []verify.Command{{Command: strings.TrimSpace(in.Command), Kind: "explicit"}}
 	} else {
 		cmds = verify.Detect(Root())
 		if len(cmds) == 0 {
@@ -65,13 +70,20 @@ func verifyTool(_ agent.Context, in verifyArgs) (verifyResult, error) {
 			}, nil
 		}
 	}
-	return runVerifyCommands(cmds, timeout), nil
+	// An explicit command was already checked by the permission decorator
+	// around the verify tool: its class names the "command" argument. Detected
+	// checks were not on the wire when the decorator ran, so they are checked
+	// here through the same policy.
+	return runVerifyCommands(cctx, cmds, timeout, !explicit, "verify"), nil
 }
 
-// runVerifyCommands runs each command through the same gate, sandbox and
-// deadline as verifyTool and totals the verdicts. Auto-verify reuses it so the
-// checks after an edit and a manual verify call cannot disagree.
-func runVerifyCommands(cmds []verify.Command, timeout time.Duration) verifyResult {
+// runVerifyCommands runs each command through the same gate, sandbox, policy
+// and deadline as verifyTool and totals the verdicts. Auto-verify reuses it so
+// the checks after an edit and a manual verify call cannot disagree.
+func runVerifyCommands(ctx context.Context, cmds []verify.Command, timeout time.Duration, checkPolicy bool, tool string) verifyResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	res := verifyResult{OK: true}
 	for _, c := range cmds {
 		if r, ok := refuseCommand(c.Command); ok {
@@ -83,7 +95,18 @@ func runVerifyCommands(cmds []verify.Command, timeout time.Duration) verifyResul
 			})
 			continue
 		}
-		r := runVerifyCommand(c, timeout)
+		if checkPolicy {
+			if note := commandRefusal(ctx, tool, c.Command); note != "" {
+				res.OK = false
+				res.Failed++
+				res.Commands = append(res.Commands, verifyCommandResult{
+					Command: c.Command, Kind: c.Kind,
+					Note: note,
+				})
+				continue
+			}
+		}
+		r := runVerifyCommand(ctx, c, timeout)
 		res.Commands = append(res.Commands, r)
 		if r.OK {
 			res.Passed++
@@ -101,7 +124,9 @@ func runVerifyCommands(cmds []verify.Command, timeout time.Duration) verifyResul
 // a hint naming the fast checks and tells the agent to run verify itself;
 // "off", the default, and a project with no fast check return nothing. Heavy
 // tests are never started here: they stay the agent's or the user's decision.
-func autoVerifyAfterWrite() (*verifyResult, string) {
+// Fast checks are not exempt from the shell policy: they are checked the same
+// way a detected verify check is.
+func autoVerifyAfterWrite(ctx context.Context) (*verifyResult, string) {
 	st, err := settings.Load()
 	if err != nil {
 		return nil, ""
@@ -127,14 +152,17 @@ func autoVerifyAfterWrite() (*verifyResult, string) {
 		return nil, "fast checks are available for this project (" + strings.Join(names, ", ") +
 			"); run verify to check this edit before reporting it. Heavy tests are your call."
 	}
-	res := runVerifyCommands(fast, 60*time.Second)
+	res := runVerifyCommands(ctx, fast, 60*time.Second, true, "auto_verify")
 	return &res, ""
 }
 
-func runVerifyCommand(c verify.Command, timeout time.Duration) verifyCommandResult {
+func runVerifyCommand(ctx context.Context, c verify.Command, timeout time.Duration) verifyCommandResult {
 	out := verifyCommandResult{Command: c.Command, Kind: c.Kind}
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd, sbStatus := shellCommandWithStatus(ctx, c.Command, Root())
 	raw, err := collectOutput(cmd)

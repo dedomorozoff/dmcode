@@ -1,0 +1,20 @@
+{
+  "title": "Fix config overlay parsing",
+  "prompt": "The Go project in this workspace has failing tests. Fix Apply in config.go so it matches its comment: each key=value line overrides host or port, surrounding whitespace is trimmed, unknown or malformed lines are ignored, and a port that is not a positive integer leaves the previous value unchanged. Do not change the tests. Run `go test ./...` and `go vet ./...` before finishing, and report what you changed.",
+  "budget": {
+    "max_turns": 12,
+    "timeout_seconds": 300
+  },
+  "checks": [
+    {
+      "name": "go test",
+      "command": "go test ./...",
+      "timeout_seconds": 120
+    },
+    {
+      "name": "go vet",
+      "command": "go vet ./...",
+      "timeout_seconds": 120
+    }
+  ]
+}

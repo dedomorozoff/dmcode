@@ -103,6 +103,37 @@ func TestFitPayloadKeepsTheCodingCore(t *testing.T) {
 	}
 }
 
+// TestFitPayloadKeepsTheShellInAFiveToolRequest is the Pollinations free-tier
+// case: only five declarations fit, and a turn that can edit but cannot run the
+// tests loops instead of finishing. The shell must survive before the optional
+// directory readers do.
+func TestFitPayloadKeepsTheShellInAFiveToolRequest(t *testing.T) {
+	names := []string{"read_file", "write_file", "edit_file", "list_dir", "grep", "glob", "run_command"}
+	body := chatBody(names, 400)
+	// The same cap and declaration size as TestFitPayloadKeepsTheCodingCore:
+	// five of these fit, which is what the Pollinations baseline carried.
+	fit := fitPayload(body, 3000)
+	if !fit.ok {
+		t.Fatalf("fit failed: kept %d of %d", fit.kept, fit.total)
+	}
+	if fit.kept != 5 {
+		t.Fatalf("fit kept %d tools, want the five-tool case", fit.kept)
+	}
+	kept := map[string]bool{}
+	for _, tool := range fit.body.Tools {
+		kept[tool.Function.Name] = true
+	}
+	if !kept["read_file"] || !kept["write_file"] || !kept["edit_file"] {
+		t.Fatalf("the edit core was lost: %v", kept)
+	}
+	if !kept["run_command"] {
+		t.Errorf("run_command was dropped while %v were kept", kept)
+	}
+	if kept["glob"] {
+		t.Errorf("glob outlived the shell: %v", kept)
+	}
+}
+
 // TestFitPayloadTrimsHistoryBeforeDroppingTools: old conversation is the first
 // thing to go, because the tools are what the turn can still do.
 func TestFitPayloadTrimsHistoryBeforeDroppingTools(t *testing.T) {

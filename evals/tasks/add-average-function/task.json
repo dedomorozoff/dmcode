@@ -1,0 +1,20 @@
+{
+  "title": "Implement Average from its contract",
+  "prompt": "Implement Average in stats.go so it matches its comment: the arithmetic mean of values, returning 0 for an empty slice. Do not change Sum or the tests. Run `go test ./...` and `go vet ./...` before finishing, and report what you changed.",
+  "budget": {
+    "max_turns": 10,
+    "timeout_seconds": 300
+  },
+  "checks": [
+    {
+      "name": "go test",
+      "command": "go test ./...",
+      "timeout_seconds": 120
+    },
+    {
+      "name": "go vet",
+      "command": "go vet ./...",
+      "timeout_seconds": 120
+    }
+  ]
+}

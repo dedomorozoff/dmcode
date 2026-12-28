@@ -177,6 +177,79 @@ func TestARefusedCallIsNeverAskedAbout(t *testing.T) {
 // now. A decorator that captured the posture when it was built would need the
 // runner rebuilt on every mode change, and would answer about the session that
 // started rather than the one running.
+// AuthorizeShell is the seam a tool uses for a command it chooses itself
+// (detected verify checks, auto_verify). It must give the same deny/ask
+// verdict as the decorator and count the same refusals.
+func TestAuthorizeShellUsesTheSameDenyAndAskPolicy(t *testing.T) {
+	t.Run("deny counts and never asks", func(t *testing.T) {
+		set := load(t, "", map[string]string{
+			"p.json": `{"rules":[{"action":"shell","resource":"go test*","effect":"deny"}]}`,
+		})
+		asked := false
+		set.SetApprover(func(context.Context, perm.Call) bool { asked = true; return true })
+		refused := set.AuthorizeShell(t.Context(), "verify", "go test ./...")
+		if refused == nil || refused["do_not_retry"] != true {
+			t.Fatalf("deny did not produce a refusal map: %v", refused)
+		}
+		if !strings.Contains(refused["denied"].(string), "permission denied") {
+			t.Errorf("refusal does not name the rule: %q", refused["denied"])
+		}
+		if asked {
+			t.Error("a denied command was put to the user")
+		}
+		if set.Denials() != 1 {
+			t.Errorf("denials = %d, want 1", set.Denials())
+		}
+	})
+
+	t.Run("ask runs only on yes", func(t *testing.T) {
+		set := load(t, "", map[string]string{
+			"p.json": `{"rules":[{"action":"shell","resource":"go vet*","effect":"ask"}]}`,
+		})
+		calls := 0
+		set.SetApprover(func(_ context.Context, call perm.Call) bool {
+			calls++
+			if call.Tool != "auto_verify" || call.Action != perm.Shell || call.Resource != "go vet ./..." {
+				t.Errorf("approval call = %+v", call)
+			}
+			return true
+		})
+		if refused := set.AuthorizeShell(t.Context(), "auto_verify", "go vet ./..."); refused != nil {
+			t.Errorf("an approved command was refused: %v", refused)
+		}
+		if calls != 1 || set.Denials() != 0 {
+			t.Errorf("calls=%d denials=%d, want 1 and 0", calls, set.Denials())
+		}
+		set.SetApprover(func(context.Context, perm.Call) bool { return false })
+		refused := set.AuthorizeShell(t.Context(), "auto_verify", "go vet ./...")
+		if refused == nil || !strings.Contains(refused["denied"].(string), "refused by the user") {
+			t.Errorf("a user refusal did not produce the refusal map: %v", refused)
+		}
+		if set.Denials() != 1 {
+			t.Errorf("denials = %d, want 1", set.Denials())
+		}
+	})
+
+	t.Run("posture asks and headless refuses", func(t *testing.T) {
+		set, err := perm.Load(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.SetPosture(perm.PostureAutoEdit)
+		refused := set.AuthorizeShell(t.Context(), "verify", "go test ./...")
+		if refused == nil || !strings.Contains(refused["denied"].(string), "no interface") {
+			t.Errorf("auto-edit without an approver did not refuse: %v", refused)
+		}
+		if set.Denials() != 1 {
+			t.Errorf("denials = %d, want 1", set.Denials())
+		}
+		set.SetApprover(func(context.Context, perm.Call) bool { return true })
+		if refused := set.AuthorizeShell(t.Context(), "verify", "go test ./..."); refused != nil {
+			t.Errorf("an approved auto-edit check was refused: %v", refused)
+		}
+	})
+}
+
 func TestThePostureIsReadAtCallTime(t *testing.T) {
 	dir := t.TempDir()
 	// A workspace-relative path, so the rule and the argument normalise the

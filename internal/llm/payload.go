@@ -92,10 +92,14 @@ const payloadMargin = 512
 //
 // It is deliberately independent of the order MakeTools returns, because that
 // order is about the full agent and this one is about a request that can carry
-// six tools. `run_command` sits ahead of `glob` for that reason: a free-tier
-// turn that can read, edit and test is worth more than one that can also list.
+// five tools. `run_command` sits ahead of the directory readers
+// (`list_dir`, `grep`, `glob`) for that reason: a free-tier turn that can read,
+// edit and test is worth more than one that can also list. In a 16,000-character
+// request the five that fit are the first five names in this list, and a
+// baseline against Pollinations showed the model fixing the file and then
+// looping because it had no way to run the tests.
 var payloadPriority = []string{
-	"read_file", "write_file", "edit_file", "list_dir", "grep", "run_command",
+	"read_file", "write_file", "edit_file", "run_command", "list_dir", "grep",
 	"glob", "command_output", "apply_patch", "project_map", "read_files",
 	"move_file", "delete_file", "git_status", "git_diff",
 	"todo_write", "todo_set", "todo_read",

@@ -205,7 +205,7 @@ func applyPatch(ctx agent.Context, in applyPatchArgs) (applyPatchResult, error) 
 	}
 	out.Diagnostics = lspNote(ctx, written...)
 	if changed {
-		out.AutoVerify, out.AutoVerifyHint = autoVerifyAfterWrite()
+		out.AutoVerify, out.AutoVerifyHint = autoVerifyAfterWrite(ctx)
 	}
 	return out, nil
 }

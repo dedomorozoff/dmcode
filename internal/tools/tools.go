@@ -512,7 +512,7 @@ func writeFileCtx(ctx context.Context, in writeFileArgs) (writeFileResult, error
 		return writeFileResult{}, err
 	}
 	diags := lspNote(ctx, path)
-	av, hint := autoVerifyAfterWrite()
+	av, hint := autoVerifyAfterWrite(ctx)
 	return writeFileResult{
 		BytesWritten:   len(in.Content),
 		Diff:           DiffBlock(in.Path, before, in.Content),
@@ -622,7 +622,7 @@ func editFileCtx(ctx context.Context, in editFileArgs) (editFileResult, error) {
 			return editFileResult{}, err
 		}
 		diags := lspNote(ctx, path)
-		av, hint := autoVerifyAfterWrite()
+		av, hint := autoVerifyAfterWrite(ctx)
 		return editFileResult{
 			Replacements:   reps,
 			Diff:           DiffBlock(in.Path, before, content),

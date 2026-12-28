@@ -1,6 +1,7 @@
 package perm
 
 import (
+	"context"
 	"fmt"
 
 	"google.golang.org/adk/v2/agent"
@@ -104,10 +105,29 @@ func (g *guarded) ProcessRequest(_ agent.Context, req *model.LLMRequest) error {
 	return toolutils.PackTool(req, g)
 }
 
-func (g *guarded) Run(ctx agent.Context, args any) (map[string]any, error) {
-	resources := g.resources(args)
-	if d := g.set.Check(g.class.Action, resources...); d != nil {
-		g.set.Refuse()
+// AuthorizeShell checks a shell command a tool chooses for itself — a detected
+// verify check or an auto_verify check — through the same deny/ask policy as
+// the run_command decorator. A nil result means the command may run; a non-nil
+// result is the refusal map (denied/do_not_retry/what_to_do) and counts as a
+// refusal. Explicit commands passed to run_command or verify are already
+// checked by the tool decorator, so callers must not ask this a second time.
+func (s *Set) AuthorizeShell(ctx context.Context, tool, command string) map[string]any {
+	return s.authorize(ctx, tool, Shell, []string{command})
+}
+
+// authorize is the policy verdict for one call, shared by the decorator and
+// the commands a tool chooses on its own. Keeping one implementation means a
+// detected check cannot get a different answer from the same rule than a
+// run_command call would.
+func (s *Set) authorize(ctx context.Context, tool string, action Action, resources []string) map[string]any {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if d := s.Check(action, resources...); d != nil {
+		s.Refuse()
 		// Text, not an error — see the package comment. The three fields are
 		// the whole of what a model needs to stop: what was refused, that
 		// asking again will be refused again, and what to do instead.
@@ -115,30 +135,38 @@ func (g *guarded) Run(ctx agent.Context, args any) (map[string]any, error) {
 			"denied":       d.Error(),
 			"do_not_retry": true,
 			"what_to_do":   "This is the user's own policy, not a transient failure. Do not call this tool again with the same arguments. Say what you wanted to do and why, and let the user change the rule if they agree.",
-		}, nil
+		}
 	}
-	if res, ok := g.set.Asks(g.class.Action, resources...); ok {
+	if res, ok := s.Asks(action, resources...); ok {
 		// A call the policy puts to the user runs only on a yes. No approver is
 		// not a yes: it is a session where nobody can be asked, and the only
 		// honest answer there is no.
-		call := Call{Action: g.class.Action, Tool: g.Name(), Resource: res}
-		approver := g.set.Approver()
+		call := Call{Action: action, Tool: tool, Resource: res}
+		approver := s.Approver()
 		if approver == nil {
-			g.set.Refuse()
+			s.Refuse()
 			return map[string]any{
-				"denied":       "refused: " + g.Name() + " needs your confirmation here, and this session has no interface to ask you with",
+				"denied":       "refused: " + tool + " needs your confirmation here, and this session has no interface to ask you with",
 				"do_not_retry": true,
 				"what_to_do":   "This call is the user's decision, not yours. Do not call it again. Say what you wanted to run and why, and let the user run it, change the rule, or start a session that can ask.",
-			}, nil
+			}
 		}
 		if !approver(ctx, call) {
-			g.set.Refuse()
+			s.Refuse()
 			return map[string]any{
 				"denied":       "refused by the user: " + describe(call),
 				"do_not_retry": true,
 				"what_to_do":   "The user saw this call and said no. Do not run it again and do not work around it. Carry on with what you can do without it, and say what that means for the task.",
-			}, nil
+			}
 		}
+	}
+	return nil
+}
+
+func (g *guarded) Run(ctx agent.Context, args any) (map[string]any, error) {
+	resources := g.resources(args)
+	if refused := g.set.authorize(ctx, g.Name(), g.class.Action, resources); refused != nil {
+		return refused, nil
 	}
 	return g.runnable.Run(ctx, args)
 }

@@ -89,6 +89,14 @@ func main() {
 	// os.Args further down: a session that moves itself into another terminal
 	// must carry the same command line, or `-s` would be lost on the way.
 	args := os.Args
+	// "dmcode eval" runs the evaluation suite headlessly and exits; it never
+	// opens the interface, so it does not go through the winterm relaunch.
+	if len(args) > 1 && args[1] == "eval" {
+		if err := runEval(args[2:]); err != nil {
+			fail(err)
+		}
+		return
+	}
 	// "dmcode editor [dir | files...]" is the same door as -e, spelled the way
 	// dmed spelled it, so old muscle memory and old scripts keep working.
 	if len(args) > 1 && args[1] == "editor" {
@@ -215,6 +223,7 @@ func usage() {
 	fmt.Fprintf(w, "Usage of %s:\n", os.Args[0])
 	fs.PrintDefaults()
 	fmt.Fprint(w, "  -s [id]\n    \tresume a saved session (no id: the newest one); --session is an alias\n")
+	fmt.Fprint(w, "  eval [--suite evals] [--output-format text|json]\n    \trun the evaluation suite headlessly\n")
 }
 
 // resumeFlag is what -s asked for. Asked and ID are separate because the two
@@ -409,16 +418,21 @@ func run(opts runOptions) error {
 	if err != nil {
 		return err
 	}
-	readOnlyTools, err = perm.WrapAll(readOnlyTools, policy)
-	if err != nil {
-		return err
-	}
+	// Detected verify checks and auto_verify run commands the model did not
+	// pass as arguments, so the tool decorator cannot see them. This seam
+	// applies the same deny/ask policy to those commands.
+	tools.SetCommandAuthorizer(policy.AuthorizeShell)
+	defer tools.SetCommandAuthorizer(nil)
+	// The reading budget is shared by every set — the main agent, plan mode,
+	// yolo and the sub-agent's own instruments — so a streak is a fact about
+	// the session, not about which set a call arrived through.
+	guard := budget.New()
 
 	// The user's hooks, loaded once and installed on the workspace's own shell:
 	// a hook runs exactly the way run_command does, tree kill included, so a
-	// hook that sleeps costs its deadline and not the session. They are applied
-	// outside the permission decorator (see the wrap below), which is the order
-	// the plan asks for: a hook never sees a call the rules already refused.
+	// hook that sleeps costs its deadline and not the session. The decorators
+	// are applied to the sub-agent's snapshot and to each top-level set below
+	// in the same order: budget → permissions → hooks → toolerr → audit.
 	hookSet := hooks.Load(projectRoot, nil, hooks.Paths(projectRoot)...)
 	for _, note := range append(append([]string{}, hookSet.Broken...), hookSet.Notes...) {
 		// A hook file with a syntax error is reported at startup rather than
@@ -431,9 +445,6 @@ func run(opts runOptions) error {
 			out, rerr := dmtools.RunShellInput(ctx, command, root, stdin)
 			return out, hooks.ExitCode(rerr), rerr
 		})
-		if readOnlyTools, err = hooks.WrapAll(readOnlyTools, hookSet); err != nil {
-			return err
-		}
 	}
 
 	// The question tool is built here and in both sets: a decision is not an
@@ -490,10 +501,11 @@ func run(opts runOptions) error {
 	// could write would be a second agent editing the workspace while the user
 	// watches one turn. It goes in both sets because delegating research is
 	// exactly what plan mode needs.
-	// The delegation gets its own audited/redacted view of the read-only set:
+	// The delegation gets its own fully decorated view of the read-only set:
 	// a sub-agent's tool calls are real calls and its results reach the parent
-	// agent, so they must pass the same barrier and appear in the same journal.
-	subReadOnlyTools, err := audit.WrapAll(readOnlyTools)
+	// agent, so they must pass the same budget, rules, hooks, error classifier
+	// and audit/redaction barrier as the parent's own calls.
+	subReadOnlyTools, err := decorateToolSet(slices.Clone(readOnlyTools), guard, policy, hookSet)
 	if err != nil {
 		return err
 	}
@@ -527,67 +539,19 @@ func run(opts runOptions) error {
 		}
 		yoloTools = append(yoloTools, t)
 	}
-	// The reading budget sits inside both other wrappers, so a call that a rule
-	// refused or a hook blocked never reaches it: the count is about what the
-	// agent actually did. One guard for all three sets — a streak is a fact about
-	// the session, not about which tool set the call came from.
-	guard := budget.New()
-	if agentTools, err = budget.WrapAll(agentTools, guard); err != nil {
+	// Every set gets the same chain: budget sits innermost, so a call that a
+	// rule refused or a hook blocked never reaches it; permissions run before
+	// hooks; the error classifier sits inside the audit/redaction layer, which
+	// is outermost because it must see the final decision and redact every
+	// result before it leaves the tool set. The yolo set is wrapped like the
+	// rest: "no questions asked" does not lift a deny a user wrote down.
+	if agentTools, err = decorateToolSet(agentTools, guard, policy, hookSet); err != nil {
 		return err
 	}
-	if readOnlyTools, err = budget.WrapAll(readOnlyTools, guard); err != nil {
+	if readOnlyTools, err = decorateToolSet(readOnlyTools, guard, policy, hookSet); err != nil {
 		return err
 	}
-	if yoloTools, err = budget.WrapAll(yoloTools, guard); err != nil {
-		return err
-	}
-
-	// Guarded last and all three at once, so no set can be forgotten: the yolo
-	// set is wrapped like the rest, and "no questions asked" does not lift a
-	// deny a user wrote down. Wrapping is idempotent, so the read-only set,
-	// already guarded before the sub-agent was built, is left as it is.
-	if agentTools, err = perm.WrapAll(agentTools, policy); err != nil {
-		return err
-	}
-	if readOnlyTools, err = perm.WrapAll(readOnlyTools, policy); err != nil {
-		return err
-	}
-	if yoloTools, err = perm.WrapAll(yoloTools, policy); err != nil {
-		return err
-	}
-	if agentTools, err = hooks.WrapAll(agentTools, hookSet); err != nil {
-		return err
-	}
-	if readOnlyTools, err = hooks.WrapAll(readOnlyTools, hookSet); err != nil {
-		return err
-	}
-	if yoloTools, err = hooks.WrapAll(yoloTools, hookSet); err != nil {
-		return err
-	}
-	// A raw Go error from a tool reaches the model as a bare string with no hint
-	// what to do next. The classifier turns it into a result carrying a category
-	// (fix_arguments, retry, do_not_retry, permission) and what_to_do, so the
-	// model fixes its call instead of repeating it. It sits inside the audit
-	// layer, so the explanatory fields are redacted and logged like any result.
-	if agentTools, err = toolerr.WrapAll(agentTools); err != nil {
-		return err
-	}
-	if readOnlyTools, err = toolerr.WrapAll(readOnlyTools); err != nil {
-		return err
-	}
-	if yoloTools, err = toolerr.WrapAll(yoloTools); err != nil {
-		return err
-	}
-	// The audit and redaction layer sits outermost, after every set has been
-	// built and wrapped: it must see the final decision (a policy denial, a
-	// hook block) and must redact the result before it leaves the tool set.
-	if agentTools, err = audit.WrapAll(agentTools); err != nil {
-		return err
-	}
-	if readOnlyTools, err = audit.WrapAll(readOnlyTools); err != nil {
-		return err
-	}
-	if yoloTools, err = audit.WrapAll(yoloTools); err != nil {
+	if yoloTools, err = decorateToolSet(yoloTools, guard, policy, hookSet); err != nil {
 		return err
 	}
 
@@ -712,6 +676,31 @@ func run(opts runOptions) error {
 		Revoke: func() error { return trust.Revoke(root) },
 	}
 	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy, guard, tuiTrust, hookSet)
+}
+
+// decorateToolSet applies the session's decorators to one tool set in the one
+// order every set uses: budget innermost, then permissions, hooks, the error
+// classifier, and audit/redaction outermost. The sub-agent snapshot and every
+// top-level set go through this function, so no path can be built with a
+// missing or reordered layer.
+func decorateToolSet(ts []tool.Tool, guard *budget.Guard, policy *perm.Set, hookSet *hooks.Set) ([]tool.Tool, error) {
+	var err error
+	if ts, err = budget.WrapAll(ts, guard); err != nil {
+		return nil, err
+	}
+	if ts, err = perm.WrapAll(ts, policy); err != nil {
+		return nil, err
+	}
+	if ts, err = hooks.WrapAll(ts, hookSet); err != nil {
+		return nil, err
+	}
+	if ts, err = toolerr.WrapAll(ts); err != nil {
+		return nil, err
+	}
+	if ts, err = audit.WrapAll(ts); err != nil {
+		return nil, err
+	}
+	return ts, nil
 }
 
 // headlessMode maps --mode onto the agent mode and the label the result

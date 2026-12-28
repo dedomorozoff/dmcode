@@ -274,6 +274,10 @@ runs the fast checks immediately (for this repository `go vet ./...`, plus lint
 and typecheck scripts when `package.json` declares them) and attaches their
 result to the edit, drawn in the transcript under the change. Heavy test suites
 are never started automatically: they remain the agent's or the user's call.
+Detected checks and auto-verify checks are chosen by the tool rather than passed
+by the model, so they are checked against the same shell permission rules as
+`run_command`; a denied or unconfirmed check is reported as a failed check and
+counts as a refusal.
 
 The shell is not a sandbox: it reaches anything you can. A short list of
 catastrophic commands is refused outright — a recursive delete of a root
@@ -586,13 +590,13 @@ waits, you see the tool and the exact command, and the turn carries on with your
 answer. It is the middle ground a rule could not express before — not
 "forbidden", not "your problem" — and it works in any mode.
 
-`action` is `read`, `edit`, `shell`, `web`, `subagent` or `ui` (a question, the
-plan, the mode switch — the tools that talk to the user rather than reach
-anything), and `*` for all of them. `resource` is what the call is about: a path
-for `read` and `edit`, the command for `shell`, the query or URL for `web`. It
-is a glob where `*` matches any run of characters, separators included —
-`internal/*` covers the whole tree below it, and `git push*` covers the
-subcommands.
+`action` is `read`, `edit`, `shell`, `web`, `mcp`, `subagent` or `ui` (a
+question, the plan, the mode switch — the tools that talk to the user rather
+than reach anything), and `*` for all of them. `resource` is what the call is
+about: a path for `read` and `edit`, the command for `shell`, the query or URL
+for `web`, and `server/tool` for `mcp`. It is a glob where `*` matches any run
+of characters, separators included — `internal/*` covers the whole tree below
+it, and `git push*` covers the subcommands.
 
 Three things about how they are applied:
 
@@ -610,8 +614,11 @@ Three things about how they are applied:
   is told which of those happened, so it does not go looking for a way around a
   refusal that was never given.
 
-MCP servers are the gap: their tools arrive through a toolset rather than this
-list, and no rule reaches them yet.
+MCP tools go through the same chain as built-in tools despite arriving through
+a toolset: budget, permissions (action `mcp`, resource `server/tool`), hooks,
+error classification, and audit/redaction. A rule that covers `*` or names the
+server/tool therefore reaches an MCP call too, and every call and result appears
+in the audit journal with secrets redacted.
 
 ## Hooks
 
@@ -1344,6 +1351,25 @@ If output does not change after a rebuild, a previously built `dmcode` is still
 running: overwriting `dist/dmcode.exe` fails with "being used by another
 process" in that case. Close the old session and start the new binary.
 
+## Evaluation suite
+
+`dmcode eval` runs the fixture tasks in `evals/` through the headless agent and
+grades each finished workspace with the task's check commands. A task is a small
+repository, a prompt, a turn/time budget and the checks that decide pass or fail;
+the fixture is copied to a temporary directory, so a run never edits the checked-in
+copy or the user's sessions, checkpoints, audit log or trust file.
+
+```bash
+make eval
+dmcode eval --suite evals --output-format json
+dmcode eval --task fix-sum-bounds --no-save
+```
+
+The result records pass/fail, model calls, prompt and completion tokens, time,
+workspace diff size and every check's exit code and failure output. Files are
+saved under `evals/results/` as `YYYY-MM-DD-HHMMSSZ-<commit>-<model>.json`; see
+[`evals/README.md`](evals/README.md) for the task format and all flags.
+
 ## Build from source
 
 ```bash
@@ -1371,6 +1397,7 @@ make test-race          # unit tests with the race detector
 make vet                # go vet
 make lint               # golangci-lint (.golangci.yml decides the set)
 make fmt-check          # fail if a tracked .go file is not gofmt'd
+make eval               # run evals/ through the built binary
 make clean              # remove dist/
 ```
 
@@ -1390,6 +1417,7 @@ internal/ask         the ask_user broker and its timer
 internal/clipimg     reads a picture off the system clipboard (Windows DIB; wl-paste/xclip on Linux; osascript on macOS)
 internal/compact     manual /compact: summarize older events and append the summary
 internal/config      endpoints, the provider presets, the setup wizard, the proxy
+internal/eval        the eval suite: task loading, fixture runs, grading, results
 internal/export      a stored conversation as one Markdown document, tools folded
 internal/discover    finds the providers that actually answer, starts llama-server
 internal/editor      the workspace editor: tree, git, terminal, splits, LSP, picture view
