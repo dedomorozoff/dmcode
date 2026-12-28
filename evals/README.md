@@ -59,3 +59,8 @@ Saved results live in `results/` and are named
 date, commit, model, summary counts and per-task details. Keep results for
 honest before/after comparisons: a change to a prompt, tool or context rule is
 accepted only with an eval run that shows its effect.
+
+Checked-in baseline: `results/2026-12-28-190349Z-1e17e60-deepseek-v4-1-flash-1017.json`
+— 3/3 tasks, 21 model calls, 30,406 tokens, run with `--delay 75s` to stay
+under the endpoint's 10-requests-per-minute limit. No local llama-server/ollama
+model was available in that environment, so there is no local baseline yet.

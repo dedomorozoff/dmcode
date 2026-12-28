@@ -1369,7 +1369,10 @@ dmcode eval --delay 75s          # pause between tasks on a rate-limited endpoin
 The result records pass/fail, model calls, prompt and completion tokens, time,
 workspace diff size and every check's exit code and failure output. Files are
 saved under `evals/results/` as `YYYY-MM-DD-HHMMSSZ-<commit>-<model>.json`; see
-[`evals/README.md`](evals/README.md) for the task format and all flags.
+[`evals/README.md`](evals/README.md) for the task format and all flags. The
+checked-in baseline is 3/3 tasks for `deepseek-v4-1-flash-1017` via Coarena
+(`evals/results/2026-12-28-190349Z-1e17e60-deepseek-v4-1-flash-1017.json`);
+no local model was available for a second baseline.
 
 ## Build from source
 

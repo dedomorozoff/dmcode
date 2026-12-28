@@ -17,6 +17,15 @@
 
 Проверено на: бинарь `____`, endpoint `____`, терминал `____`, дата `____`.
 
+2026-12-29: **eval baseline** — бинарь `dist/dmcode.exe` (коммит `1e17e60`),
+endpoint `https://coarena.ai/api/v1`, модель `deepseek-v4-1-flash-1017`,
+команда `dmcode eval --suite evals --delay 75s --output-format json`.
+Результат: 3/3 задачи, 21 модельный вызов, 30 406 токенов; сохранён в
+`evals/results/2026-12-28-190349Z-1e17e60-deepseek-v4-1-flash-1017.json`.
+Пауза 75 с между задачами нужна из-за лимита endpoint'а в 10 запросов/мин;
+без неё прогон упирался в 429. Локальной модели (`llama-server`/`ollama`) в
+окружении нет, поэтому локальный baseline не снимался.
+
 2026-11-24: §1 закрыт. Программно — endpoint `text.pollinations.ai/openai`,
 тест `TestLiveRewindCutsModelMemory` с реальным runner'ом: после отката модель
 ответила UNKNOWN. В TUI — живой прогон с тул-ходом подтвердил память модели,

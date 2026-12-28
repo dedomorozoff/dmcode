@@ -24,6 +24,12 @@
 > nothing has confirmed that a live endpoint accepts the `image_url` data URL dmcode
 > puts on the wire, or that the model then answers about the picture.
 >
+> **Headless `-p ... --output-format json` is verified against a live
+> endpoint**: the eval baseline (2026-12-29, `deepseek-v4-1-flash-1017` at
+> Coarena, commit `1e17e60`) ran three fixture tasks end to end, 3/3 passed, with
+> per-task model, call, token and usage fields parsed from the JSON answer. See
+> `evals/results/2026-12-28-190349Z-1e17e60-deepseek-v4-1-flash-1017.json`.
+>
 > Still unverified, and worth testing first:
 > - **slash commands** in a live session: discovery, expansion, the
 >   `allowed-tools` gate and the `/` list are covered by tests, and the turn a
@@ -50,9 +56,6 @@
 >   code are driven end to end against a fake endpoint (the refusal reaches the
 >   model as text and the process exits `2`), but no live model has been refused
 >   and asked to carry on;
-> - `-p` against a **live** endpoint: the wire has only been driven by a fake
->   server, and while the JSON shape and a real tool round trip are covered by
->   tests, no live model has answered a headless turn;
 > - a **citation** — a `path:line` in the agent's reply that a click opens in the
 >   editor. The click is driven end to end by a test that builds a real frame and
 >   clicks the row, but no live session has done it, and the model has never been
@@ -145,8 +148,9 @@
   - `internal/skills`: OpenCode-compatible skill discovery and the `skill` tool. Sources are `.opencode/skills`, `.claude/skills`, `.agents/skills`, native `.dmcode/skills` (workspace and home), and `~/.config/opencode/skills`; a skill is a nested `SKILL.md` or a flat `.md`. The id is path-derived and exact; frontmatter `name` is only a label. Later sources override earlier ones, so project beats global. `metadata.opencode/autoinvoke: false` and `disable-model-invocation: true` keep a skill out of the advertised list while leaving it loadable by id. The tool is appended to both act and read-only sets in `main.go`, so plan mode and sub-agents can use it.
   - `internal/rag`: the local retrieval index. A JSON file under `~/.dmcode/rag` (override `DMCODE_RAG_DIR`), one per workspace, containing line-numbered chunks and a BM25 index derived on load. `Build` walks text files and optionally saved conversations; `Search` never rebuilds. The index is a cache, not history.
   - `internal/compact`: manual `/compact`. It calls the same public `compaction.NewLLMSummarizer` ADK's tail-retention path uses, summarizes all but the newest eight events, and appends a `session.Event` carrying `Actions.Compaction.CompactedContent`. It works even when automatic compaction is off.
+  - `internal/eval`: the eval suite runner — loads `evals/tasks/*/task.json`, copies each fixture to a temporary workspace, runs the headless binary with isolated dmcode state, measures the diff, runs the grader commands and writes dated/model/commit JSON results under `evals/results/`. `eval.go` dispatches `dmcode eval`, and `make eval` runs the suite through the built binary.
   - `internal/export`: a stored `memsession.Transcript` as one Markdown document. Prose stays prose, consecutive tool traffic is folded into `<details>`, a diff stays a diff, and a truncated session or an unanswered turn says so. Pure, so the document is asserted line by line without a terminal; `internal/ui/export.go` adds the path check and the goroutine.
-  - `internal/mcp`: external MCP servers — config from `~/.dmcode/mcp.json` and the workspace `.mcp.json` (the common `mcpServers` format, a stdio `command` or a `url`), one lazy `mcptoolset` per server, wired through `llmagent.Config.Toolsets` so a dead server costs nothing until a turn needs it. `States` is the one eager pass: what each server offered, or why it could not be asked.
+  - `internal/mcp`: external MCP servers — config from `~/.dmcode/mcp.json` and the workspace `.mcp.json` (the common `mcpServers` format, a stdio `command` or a `url`), one lazy `mcptoolset` per server, wired through `llmagent.Config.Toolsets` so a dead server costs nothing until a turn needs it. Each server's tools are wrapped in the same `budget → perm → hooks → toolerr → audit` chain as built-in tools; `States` is the one eager pass: what each server offered, or why it could not be asked.
   - `internal/ui`: the Bubble Tea TUI — `ui.go` (event loop, status bar, turn
     plumbing), `frame.go` (frame geometry, assembly, selection paint),
     `theme.go` (the chat's chrome styles, and names for the palette that
@@ -727,8 +731,10 @@ the context window, which arrives after the money is spent. Four decisions:
   program that quietly re-steers the agent changes behaviour with nothing on
   screen to explain it.
 
-The wrapper is the third decorator in the chain — perm → hooks → budget → tool —
-and it packs itself in `ProcessRequest` for the reason both others document.
+The wrapper sits innermost in the chain — wrapping order (innermost first) is
+budget → perm → hooks → toolerr → audit, so execution runs audit → toolerr →
+hooks → perm → budget → tool — and it packs itself in `ProcessRequest` for the
+reason the other decorators document.
 
 ### Auto-edit
 
@@ -1255,9 +1261,14 @@ leading `./`, and folded for case on Windows only (the filesystem there is
 case-insensitive; a URL is not, so `web` is left alone). Without it the same
 file has three spellings and the rule matches one of them.
 
-**MCP tools are the known gap**: they arrive through `llmagent.Config.Toolsets`,
-not as a flat tool, so no wrapper reaches them. A rule that names `shell` does
-not stop an MCP server whose own tools run commands.
+**MCP tools are not a gap**: they arrive through `llmagent.Config.Toolsets`,
+not as a flat tool, so `internal/mcp.Wrap` puts the same chain on each server's
+tools at `Tools()` time. `perm.WrapExternal` classifies them by `server/tool`
+with action `mcp` instead of the built-in tool table, so a rule that names the
+server/tool or `*` reaches them; hooks, toolerr and audit/redaction sit around
+them in the same order as built-ins. A rule that names only `shell` still does
+not infer that an opaque MCP tool runs commands — the policy sees the `mcp`
+action and the `server/tool` resource it was given.
 
 ### The third verdict
 
