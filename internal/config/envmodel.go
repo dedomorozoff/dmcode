@@ -81,4 +81,10 @@ func LoadSettings() {
 	if s.LlamaArgs != "" && os.Getenv("DMCODE_LLAMA_ARGS") == "" {
 		os.Setenv("DMCODE_LLAMA_ARGS", s.LlamaArgs)
 	}
+	if s.Sandbox != "" && os.Getenv("DMCODE_SANDBOX") == "" {
+		os.Setenv("DMCODE_SANDBOX", s.Sandbox)
+	}
+	if s.SandboxNet && os.Getenv("DMCODE_SANDBOX_NET") == "" {
+		os.Setenv("DMCODE_SANDBOX_NET", "1")
+	}
 }

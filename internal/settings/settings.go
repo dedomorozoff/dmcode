@@ -34,6 +34,10 @@ type S struct {
 	GGUFPath    string `json:"gguf_path,omitempty"`
 	LlamaServer string `json:"llama_server,omitempty"`
 	LlamaArgs   string `json:"llama_args,omitempty"`
+	// Sandbox is the shell sandbox profile: off, workspace or read-only.
+	// SandboxNet allows network access inside an active profile.
+	Sandbox    string `json:"sandbox,omitempty"`
+	SandboxNet bool   `json:"sandbox_net,omitempty"`
 }
 
 var (

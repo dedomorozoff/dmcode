@@ -36,6 +36,7 @@ import (
 	dmmcp "github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
 	"github.com/dedomorozoff/dmcode/internal/perm"
+	"github.com/dedomorozoff/dmcode/internal/sandbox"
 	"github.com/dedomorozoff/dmcode/internal/skills"
 	"github.com/dedomorozoff/dmcode/internal/subagents"
 	"github.com/dedomorozoff/dmcode/internal/theme"
@@ -109,6 +110,8 @@ func main() {
 	verbose := flag.Bool("verbose", false, "with -p: print tool calls and results to stderr")
 	explicitTrust := flag.Bool("trust", false, "trust this workspace's executable project configuration")
 	noProjectConfig := flag.Bool("no-project-config", false, "ignore executable project configuration (hooks, MCP, commands)")
+	sandboxProfile := flag.String("sandbox", "", "shell sandbox profile: off, workspace or read-only (default off)")
+	sandboxNet := flag.Bool("sandbox-net", false, "allow network access inside the shell sandbox")
 	flag.Usage = usage
 	// -s takes an *optional* value, which Go's flag package cannot express: a
 	// string flag demands an argument and a bool flag refuses one. So it is taken
@@ -169,6 +172,8 @@ func main() {
 		verbose:         *verbose,
 		trust:           *explicitTrust,
 		noProjectConfig: *noProjectConfig,
+		sandbox:         *sandboxProfile,
+		sandboxNet:      *sandboxNet,
 	}); err != nil {
 		fail(err)
 	}
@@ -268,6 +273,8 @@ type runOptions struct {
 	verbose         bool
 	trust           bool
 	noProjectConfig bool
+	sandbox         string
+	sandboxNet      bool
 }
 
 // run starts the session, optionally relocated to dir.
@@ -302,6 +309,27 @@ func run(opts runOptions) error {
 	// This runs after LoadDotEnv so that settings.json wins over any stale
 	// DMCODE_MODEL or proxy variables left in a project's .env.
 	config.LoadSettings()
+	// The sandbox profile comes from the flag, the environment or settings.json
+	// (the latter two already mapped onto DMCODE_SANDBOX* by LoadSettings). It is
+	// configured before any turn can run a shell.
+	sbProfile, sbNet := sandbox.FromEnv()
+	if opts.sandbox != "" {
+		p, perr := sandbox.Parse(opts.sandbox)
+		if perr != nil {
+			return perr
+		}
+		sbProfile = p
+	}
+	if opts.sandboxNet {
+		sbNet = true
+	}
+	sandbox.Configure(sbProfile, sbNet)
+	if sbProfile.Active() {
+		st := sandbox.ActiveStatus()
+		if !st.Enforced {
+			fmt.Fprintf(os.Stderr, "dmcode: sandbox %s requested but NOT enforced on this machine: %s\n", sbProfile, st.Reason)
+		}
+	}
 	// The sidebar's brand block shows the version; it lives in config because
 	// the UI cannot reach into package main, and main is the only place the
 	// linker-stamped value exists.

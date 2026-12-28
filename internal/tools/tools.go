@@ -25,6 +25,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/atomicfile"
 	"github.com/dedomorozoff/dmcode/internal/lspmgr"
 	"github.com/dedomorozoff/dmcode/internal/pathnorm"
+	"github.com/dedomorozoff/dmcode/internal/sandbox"
 	"github.com/dedomorozoff/dmcode/internal/todo"
 )
 
@@ -1249,14 +1250,32 @@ const killGrace = 5 * time.Second
 // Cancel does the tree kill, and WaitDelay bounds the wait when a killed
 // descendant still holds a pipe.
 func shellCommand(ctx context.Context, command, dir string) *exec.Cmd {
+	cmd, _ := shellCommandWithStatus(ctx, command, dir)
+	return cmd
+}
+
+// shellCommandWithStatus is shellCommand plus the sandbox verdict, so the
+// caller can tell the model when an active profile could not be enforced on
+// this machine instead of letting it assume the command was confined.
+func shellCommandWithStatus(ctx context.Context, command, dir string) (*exec.Cmd, sandbox.Status) {
 	shell, flags := detectShell()
-	args := append(append([]string{}, flags...), command)
-	cmd := exec.CommandContext(ctx, shell, args...)
+	argv := append([]string{shell}, flags...)
+	argv = append(argv, command)
+	root := Root()
+	if root == "" {
+		root = dir
+	}
+	wrapped, status := sandbox.Wrap(argv, sandbox.Spec{
+		Profile:      sandbox.Active(),
+		Root:         root,
+		AllowNetwork: sandbox.AllowNetwork(),
+	})
+	cmd := exec.CommandContext(ctx, wrapped[0], wrapped[1:]...)
 	cmd.Dir = dir
 	processTree(cmd)
 	cmd.Cancel = func() error { return killTree(cmd) }
 	cmd.WaitDelay = killGrace
-	return cmd
+	return cmd, status
 }
 
 // collectOutput is CombinedOutput with room to attach the kill-job between the
@@ -1353,11 +1372,14 @@ func runCommand(ctx agent.Context, in runCommandArgs) (runCommandResult, error) 
 	// is the only instrument that could change the workspace without saying so,
 	// and before it the panel reported what it was told rather than what
 	// happened — which for `sed -i` is nothing at all.
-	cmd := shellCommand(cmdCtx, in.Command, dir)
+	cmd, sbStatus := shellCommandWithStatus(cmdCtx, in.Command, dir)
 	out, err := commandEffect(Root(), func() ([]byte, error) {
 		return collectOutput(cmd)
 	})
 	result := runCommandResult{Output: truncate(string(out), 20000)}
+	if note := sbStatus.Note(); note != "" {
+		result.Output += "\n" + note
+	}
 	if cmdCtx.Err() != nil {
 		if parentCtx.Err() != nil {
 			result.Output += "\n[command cancelled by user]"
@@ -1569,7 +1591,7 @@ func MakeTools() ([]tool.Tool, error) {
 		Name: "run_command",
 		Description: "Runs a shell command and returns combined stdout/stderr (truncated). Timeout in seconds, default 60, capped at 600. work_dir runs it in a subdirectory of the workspace instead of the root. " +
 			"Set background=true to start it and return at once with a handle instead of waiting — that is what to do for a build or a test suite that takes longer than a minute, and command_output then tells you what it printed and whether it has finished. " +
-			"The shell is not a sandbox: it can reach anything the user can, so a short list of catastrophic commands is refused outright — a recursive delete of a root directory, a format, a raw write to a device, a force push, a forced clean, a hard reset. A refusal says what to use instead.",
+			"Unless a sandbox profile is active (--sandbox), the shell is not a sandbox: it can reach anything the user can, so a short list of catastrophic commands is refused outright - a recursive delete of a root directory, a format, a raw write to a device, a force push, a forced clean, a hard reset. A refusal says what to use instead. When a profile is active, the result says when this machine could not enforce it.",
 	}, runCommand)
 	if err != nil {
 		return nil, err

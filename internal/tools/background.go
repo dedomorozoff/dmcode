@@ -163,7 +163,7 @@ func startBackground(command, dir string, timeout time.Duration) (backgroundStar
 	// wait-delay wiring a cancelled run_command uses, rather than leaving the
 	// wait blocked on a pipe an orphan still holds open.
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := shellCommand(ctx, command, dir)
+	cmd, sbStatus := shellCommandWithStatus(ctx, command, dir)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -186,6 +186,11 @@ func startBackground(command, dir string, timeout time.Duration) (backgroundStar
 		done:    make(chan struct{}),
 		started: time.Now(),
 		kill:    cancel,
+	}
+	if note := sbStatus.Note(); note != "" {
+		// The note is part of the output so command_output reports it once
+		// the build is asked about, not only at the moment it was started.
+		_, _ = run.out.Write([]byte(note + "\n"))
 	}
 
 	bgMu.Lock()

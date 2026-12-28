@@ -38,6 +38,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
 	"github.com/dedomorozoff/dmcode/internal/perm"
+	"github.com/dedomorozoff/dmcode/internal/sandbox"
 	"github.com/dedomorozoff/dmcode/internal/textround"
 	"github.com/dedomorozoff/dmcode/internal/theme"
 	"github.com/dedomorozoff/dmcode/internal/todo"
@@ -5388,6 +5389,11 @@ func (m *uiModel) statusBarView() string {
 	// The mode leads: it is the one thing a user must never have to hunt for,
 	// because it decides whether the agent is allowed to touch their files.
 	left := m.modeBadge() + "  " + badge
+	if sb := sandbox.ActiveStatus().Badge(); sb != "" {
+		// Only an active profile takes room in the bar; the default off is
+		// silent, which is what keeps the bar to the mode and the state.
+		left += "  " + styleBadgeBusy.Render(sb)
+	}
 	if ansi.StringWidth(left)+2+ansi.StringWidth(statusDesc) > inner && ansi.StringWidth(left)+2 <= inner {
 		return styleStatusBar.Width(width).Render(left)
 	}
