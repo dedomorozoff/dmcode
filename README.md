@@ -243,6 +243,13 @@ session's change list and undone by `ctrl+z` — see
 overwrite an existing destination, because a move that silently replaced a file
 would destroy content the agent may never have read.
 
+Every `read_file` result carries a `hash` of the whole file. Passing that hash
+as `expected_hash` to `edit_file` or `write_file` makes the write refuse when
+the file changed since the read — naming both hashes and saying to read it
+again — instead of silently overwriting a concurrent edit. A write whose result
+is byte-identical to the file already on disk touches nothing, reports no diff
+and does not enter the change list or undo journal.
+
 `run_command` waits, and it waits at most ten minutes. A build on a cold cache
 or a full test suite on a big repository can take longer, and a command that is
 killed at the timeout teaches the agent nothing — so a command can also be

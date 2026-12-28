@@ -5,6 +5,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -322,6 +323,10 @@ type readFileResult struct {
 	Content    string `json:"content"`
 	TotalLines int    `json:"total_lines"`
 	Truncated  bool   `json:"truncated"`
+	// Hash is a short fingerprint of the whole file as it was read. Passing it
+	// as expected_hash to edit_file or write_file makes the write refuse when
+	// somebody else changed the file since this read, instead of overwriting it.
+	Hash string `json:"hash,omitempty"`
 	// StartLine is the number of the first line in Content, counted the way
 	// a line is counted everywhere else: from one.
 	StartLine int `json:"start_line"`
@@ -360,7 +365,7 @@ func readFile(ctx agent.Context, in readFileArgs) (readFileResult, error) {
 		start = in.Offset - 1
 	}
 	if start >= total {
-		return readFileResult{Content: "", TotalLines: total, StartLine: total + 1}, nil
+		return readFileResult{Content: "", TotalLines: total, StartLine: total + 1, Hash: contentHash(data)}, nil
 	}
 
 	end := total
@@ -408,11 +413,30 @@ func readFile(ctx agent.Context, in readFileArgs) (readFileResult, error) {
 		TotalLines: total,
 		Truncated:  limitHit || cut,
 		StartLine:  start + 1,
+		Hash:       contentHash(data),
 	}
 	if res.Truncated && returned > 0 {
 		res.NextOffset = start + returned + 1
 	}
 	return res, nil
+}
+
+func contentHash(data []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// checkExpectedHash refuses a write when the file on disk is not the version
+// the model read. The answer names the file and says to read it again, because
+// retrying the same write against text that changed underneath is how a
+// concurrent edit gets silently overwritten.
+func checkExpectedHash(rel string, want string, data []byte) error {
+	if want == "" {
+		return nil
+	}
+	if got := contentHash(data); got != want {
+		return fmt.Errorf("%s changed since it was read (expected hash %s, found %s): read the file again before writing, then retry with the new hash", rel, want, got)
+	}
+	return nil
 }
 
 // cutRunes shortens s to at most n bytes without leaving half a character at
@@ -428,6 +452,9 @@ func cutRunes(s string, n int) string {
 type writeFileArgs struct {
 	Path    string `json:"path" jsonschema:"The file to write, relative to the workspace root. Parent directories are created if they are missing."`
 	Content string `json:"content" jsonschema:"The whole new content of the file."`
+	// ExpectedHash is the hash read_file reported for the version the model
+	// based its content on. Empty means the write is unconditional.
+	ExpectedHash string `json:"expected_hash,omitempty" jsonschema:"The hash read_file returned for the version you edited. When given, the write is refused if the file changed since that read, so a concurrent edit is not overwritten."`
 }
 type writeFileResult struct {
 	BytesWritten int    `json:"bytes_written"`
@@ -463,6 +490,20 @@ func writeFileCtx(ctx context.Context, in writeFileArgs) (writeFileResult, error
 		if err := withinRootAfterLinks(dir); err != nil {
 			return writeFileResult{}, err
 		}
+	}
+	if in.ExpectedHash != "" {
+		cur, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return writeFileResult{}, fmt.Errorf("%s cannot be checked against its hash: %v; read the file again before writing", in.Path, rerr)
+		}
+		if err := checkExpectedHash(in.Path, in.ExpectedHash, cur); err != nil {
+			return writeFileResult{}, err
+		}
+	}
+	// A write whose result is the file that is already there changes nothing,
+	// so it is not counted, journaled or given a line ending of its own.
+	if cur, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(cur, []byte(in.Content)) {
+		return writeFileResult{BytesWritten: 0}, nil
 	}
 	before, err := writeFileAtomic(path, []byte(in.Content))
 	if err != nil {
@@ -533,7 +574,8 @@ type editFileArgs struct {
 	// and writes once. A model editing five lines of one file spends one round
 	// trip instead of five, and the transcript shows one diff block instead of
 	// five rewrites. When it is set, old_string/new_string are ignored.
-	Edits []editItem `json:"edits,omitempty" jsonschema:"Several replacements in one call, applied in order and written once. Use it instead of old_string/new_string when a file needs more than one change; the two are ignored when this is set."`
+	Edits        []editItem `json:"edits,omitempty" jsonschema:"Several replacements in one call, applied in order and written once. Use it instead of old_string/new_string when a file needs more than one change; the two are ignored when this is set."`
+	ExpectedHash string     `json:"expected_hash,omitempty" jsonschema:"The hash read_file returned for the version you are editing. When given, the edit is refused if the file changed since that read, so a concurrent edit is not overwritten."`
 }
 type editFileResult struct {
 	Replacements int    `json:"replacements"`
@@ -557,9 +599,16 @@ func editFileCtx(ctx context.Context, in editFileArgs) (editFileResult, error) {
 	if err != nil {
 		return editFileResult{}, err
 	}
+	if err := checkExpectedHash(in.Path, in.ExpectedHash, data); err != nil {
+		return editFileResult{}, err
+	}
 	src := string(data)
 
 	write := func(content string, reps int) (editFileResult, error) {
+		// A replacement that produces the same bytes touches nothing.
+		if content == src {
+			return editFileResult{Replacements: reps}, nil
+		}
 		before, err := writeFileAtomic(path, []byte(content))
 		if err != nil {
 			return editFileResult{}, err
@@ -1560,21 +1609,21 @@ const pagingNote = "Results are paginated: pass offset to continue where next_of
 func MakeTools() ([]tool.Tool, error) {
 	readFileTool, err := functiontool.New(functiontool.Config{
 		Name:        "read_file",
-		Description: "Reads a file. offset_line is the number of the first line to return (counting from one) and limit_lines caps how many lines come back. The result carries start_line — the number of the first line you got — and next_offset, the offset_line to pass for the page after this one, so you never have to count lines yourself. A single page is capped at 256 KB. Returns content, total line count and whether it was truncated.",
+		Description: "Reads a file. offset_line is the number of the first line to return (counting from one) and limit_lines caps how many lines come back. The result carries start_line — the number of the first line you got — and next_offset, the offset_line to pass for the page after this one, so you never have to count lines yourself. A single page is capped at 256 KB. Returns content, total line count, whether it was truncated and a hash of the whole file; pass that hash as expected_hash to edit_file or write_file so a concurrent change is refused instead of overwritten.",
 	}, readFile)
 	if err != nil {
 		return nil, err
 	}
 	writeFileTool, err := functiontool.New(functiontool.Config{
 		Name:        "write_file",
-		Description: "Creates or overwrites a file with the given content. Creates parent directories.",
+		Description: "Creates or overwrites a file with the given content. Creates parent directories. Writes nothing when the content already matches. Pass the hash from read_file as expected_hash to refuse the write if the file changed since you read it.",
 	}, writeFile)
 	if err != nil {
 		return nil, err
 	}
 	editFileTool, err := functiontool.New(functiontool.Config{
 		Name:        "edit_file",
-		Description: "Replaces old_string with new_string in a file. old_string must be unique unless replace_all is true; otherwise returns an error. If the exact text is absent, a whitespace-tolerant match is tried: indentation and spacing differences are ignored and new_string adopts the file's indentation.",
+		Description: "Replaces old_string with new_string in a file. old_string must be unique unless replace_all is true; otherwise returns an error. If the exact text is absent, a whitespace-tolerant match is tried: indentation and spacing differences are ignored and new_string adopts the file's indentation. Pass the hash from read_file as expected_hash to refuse the edit if the file changed since you read it.",
 	}, editFile)
 	if err != nil {
 		return nil, err
