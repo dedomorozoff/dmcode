@@ -43,6 +43,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -53,9 +54,20 @@ import (
 type Event string
 
 const (
-	PreToolUse  Event = "PreToolUse"
-	PostToolUse Event = "PostToolUse"
+	PreToolUse       Event = "PreToolUse"
+	PostToolUse      Event = "PostToolUse"
+	UserPromptSubmit Event = "UserPromptSubmit"
+	SessionStart     Event = "SessionStart"
+	Stop             Event = "Stop"
+	SubagentStop     Event = "SubagentStop"
+	PreCompact       Event = "PreCompact"
 )
+
+// allEvents is the one list the loader's support note, knownEvent and the
+// service-note in the README are built from.
+var allEvents = []Event{
+	PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, Stop, SubagentStop, PreCompact,
+}
 
 // Entry is one hook.
 type Entry struct {
@@ -63,6 +75,11 @@ type Entry struct {
 	// TimeoutMS bounds the command. Zero means DefaultTimeout: a hook with no
 	// deadline is the one thing that can turn a turn into a wait with no end.
 	TimeoutMS int `json:"timeout_ms,omitempty"`
+	// Matcher narrows a hook to one tool (or, for SubagentStop, one agent id).
+	// Empty and "*" match everything; a pattern with "*" is matched with
+	// path.Match against the name, so "mcp_*" selects every MCP tool. Events
+	// with no name to match ignore it.
+	Matcher string `json:"matcher,omitempty"`
 }
 
 // DefaultTimeout is how long a hook may take when its entry says nothing.
@@ -75,8 +92,13 @@ const maxOutput = 64 * 1024
 
 // Config is one file's worth of hooks.
 type Config struct {
-	PreToolUse  []Entry `json:"PreToolUse"`
-	PostToolUse []Entry `json:"PostToolUse"`
+	PreToolUse       []Entry `json:"PreToolUse"`
+	PostToolUse      []Entry `json:"PostToolUse"`
+	UserPromptSubmit []Entry `json:"UserPromptSubmit"`
+	SessionStart     []Entry `json:"SessionStart"`
+	Stop             []Entry `json:"Stop"`
+	SubagentStop     []Entry `json:"SubagentStop"`
+	PreCompact       []Entry `json:"PreCompact"`
 }
 
 // Exec is how a hook's command is run. It returns what the command printed and
@@ -88,10 +110,12 @@ type Exec func(ctx context.Context, command string, stdin []byte) (output string
 
 // Set is the loaded hooks plus what they need to run.
 type Set struct {
-	pre, post []Entry
-	exec      Exec
-	cwd       string
-	session   string
+	pre, post                    []Entry
+	prompt, start, stop, subStop []Entry
+	preCompact                   []Entry
+	exec                         Exec
+	cwd                          string
+	session                      string
 	// Broken is the files that could not be read. A hook file with a syntax
 	// error must be reported, not skipped: the user would otherwise believe a
 	// hook is running when nothing is.
@@ -148,14 +172,27 @@ func Load(root string, exec Exec, paths ...string) *Set {
 		if err := json.Unmarshal(data, &keys); err == nil {
 			for k := range keys {
 				if !knownEvent(k) {
-					s.Notes = append(s.Notes, fmt.Sprintf("%s: %q is not wired in this version — only PreToolUse and PostToolUse run", p, k))
+					s.Notes = append(s.Notes, fmt.Sprintf("%s: %q is not wired in this version — supported events are %s", p, k, eventList()))
 				}
 			}
 		}
 		s.pre = append(s.pre, c.PreToolUse...)
 		s.post = append(s.post, c.PostToolUse...)
+		s.prompt = append(s.prompt, c.UserPromptSubmit...)
+		s.start = append(s.start, c.SessionStart...)
+		s.stop = append(s.stop, c.Stop...)
+		s.subStop = append(s.subStop, c.SubagentStop...)
+		s.preCompact = append(s.preCompact, c.PreCompact...)
 	}
 	return s
+}
+
+func eventList() string {
+	names := make([]string, len(allEvents))
+	for i, e := range allEvents {
+		names[i] = string(e)
+	}
+	return strings.Join(names, ", ")
 }
 
 // Blocked is how many calls the hooks have refused since the set was loaded.
@@ -167,9 +204,10 @@ func (s *Set) Blocked() int {
 }
 
 func knownEvent(name string) bool {
-	switch Event(name) {
-	case PreToolUse, PostToolUse:
-		return true
+	for _, e := range allEvents {
+		if string(e) == name {
+			return true
+		}
 	}
 	return false
 }
@@ -179,7 +217,7 @@ func (s *Set) Len() int {
 	if s == nil {
 		return 0
 	}
-	return len(s.pre) + len(s.post)
+	return len(s.pre) + len(s.post) + len(s.prompt) + len(s.start) + len(s.stop) + len(s.subStop) + len(s.preCompact)
 }
 
 // SetSessionID is what a hook sees as the session it is running for. It is set
@@ -211,13 +249,22 @@ type Payload struct {
 	ToolName      string         `json:"tool_name"`
 	ToolInput     map[string]any `json:"tool_input,omitempty"`
 	ToolResponse  map[string]any `json:"tool_response,omitempty"`
+	// Prompt is the text the user is submitting (UserPromptSubmit).
+	Prompt string `json:"prompt,omitempty"`
+	// Message is the last assistant text (Stop, SubagentStop) or the text
+	// about to be replaced (PreCompact).
+	Message string `json:"message,omitempty"`
+	// Source names why a session started ("startup" or "resume") and Agent
+	// names the delegation whose stop is being reported.
+	Source string `json:"source,omitempty"`
+	Agent  string `json:"agent,omitempty"`
 }
 
 // Pre runs the PreToolUse hooks and merges their answers. The first denial wins
 // and stops the rest: a hook that already said no does not need to be told
 // again, and the ones after it were written for a call that will not happen.
 func (s *Set) Pre(ctx context.Context, tool string, input map[string]any) Outcome {
-	out := s.run(ctx, s.pre, Payload{
+	out := s.run(ctx, matching(s.pre, tool), Payload{
 		SessionID: s.session, Cwd: s.cwd, HookEventName: string(PreToolUse),
 		ToolName: tool, ToolInput: input,
 	})
@@ -233,7 +280,7 @@ func (s *Set) Pre(ctx context.Context, tool string, input map[string]any) Outcom
 // is reported as a note with the word "blocked" — a hook written for the wrong
 // event should be readable as that rather than silently doing nothing.
 func (s *Set) Post(ctx context.Context, tool string, input, response map[string]any) Outcome {
-	out := s.run(ctx, s.post, Payload{
+	out := s.run(ctx, matching(s.post, tool), Payload{
 		SessionID: s.session, Cwd: s.cwd, HookEventName: string(PostToolUse),
 		ToolName: tool, ToolInput: input, ToolResponse: response,
 	})
@@ -242,6 +289,102 @@ func (s *Set) Post(ctx context.Context, tool string, input, response map[string]
 		out.Deny = false
 	}
 	return out
+}
+
+// matching keeps the entries whose matcher (when one is set) names this
+// subject. An entry with no matcher always runs.
+func matching(entries []Entry, subject string) []Entry {
+	if len(entries) == 0 {
+		return nil
+	}
+	var out []Entry
+	for _, e := range entries {
+		m := strings.TrimSpace(e.Matcher)
+		if m == "" || m == "*" {
+			out = append(out, e)
+			continue
+		}
+		if ok, err := path.Match(m, subject); err == nil && ok {
+			out = append(out, e)
+			continue
+		}
+		if m == subject {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// UserPromptSubmit runs before a prompt is sent. A denial stops the prompt —
+// the UI shows Reason instead of starting the turn — and Context is appended
+// to what the model receives with that prompt.
+func (s *Set) UserPromptSubmit(ctx context.Context, prompt string) Outcome {
+	if s == nil {
+		return Outcome{}
+	}
+	return s.run(ctx, s.prompt, Payload{
+		SessionID: s.session, Cwd: s.cwd, HookEventName: string(UserPromptSubmit),
+		Prompt: prompt,
+	})
+}
+
+// SessionStart runs once when a session opens. Source is "startup" or
+// "resume". Context is shown to the user and may be put in the first prompt.
+func (s *Set) SessionStart(ctx context.Context, source string) Outcome {
+	if s == nil {
+		return Outcome{}
+	}
+	return s.run(ctx, s.start, Payload{
+		SessionID: s.session, Cwd: s.cwd, HookEventName: string(SessionStart),
+		Source: source,
+	})
+}
+
+// Stop runs after the assistant finishes a turn. A denial is reported as a
+// note; it cannot un-say an answer that has already been given.
+func (s *Set) Stop(ctx context.Context, message string) Outcome {
+	if s == nil {
+		return Outcome{}
+	}
+	out := s.run(ctx, s.stop, Payload{
+		SessionID: s.session, Cwd: s.cwd, HookEventName: string(Stop),
+		Message: message,
+	})
+	if out.Deny {
+		out.Notes = append(out.Notes, "a Stop hook tried to block the turn, which has already ended: "+out.Reason)
+		out.Deny = false
+	}
+	return out
+}
+
+// SubagentStop runs when a delegation reports back. Agent is the definition id
+// (or the default research agent) and Message is the report. A matcher on the
+// entries is tested against Agent.
+func (s *Set) SubagentStop(ctx context.Context, agentName, message string) Outcome {
+	if s == nil {
+		return Outcome{}
+	}
+	out := s.run(ctx, matching(s.subStop, agentName), Payload{
+		SessionID: s.session, Cwd: s.cwd, HookEventName: string(SubagentStop),
+		Agent: agentName, Message: message,
+	})
+	if out.Deny {
+		out.Notes = append(out.Notes, "a SubagentStop hook tried to block the report, which has already completed: "+out.Reason)
+		out.Deny = false
+	}
+	return out
+}
+
+// PreCompact runs before a manual compaction. A denial cancels the compaction
+// (the UI reports Reason); the conversation is left as it was.
+func (s *Set) PreCompact(ctx context.Context, aboutToReplace string) Outcome {
+	if s == nil {
+		return Outcome{}
+	}
+	return s.run(ctx, s.preCompact, Payload{
+		SessionID: s.session, Cwd: s.cwd, HookEventName: string(PreCompact),
+		Message: aboutToReplace,
+	})
 }
 
 func (s *Set) run(ctx context.Context, entries []Entry, p Payload) Outcome {

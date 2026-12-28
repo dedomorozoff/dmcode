@@ -500,6 +500,11 @@ func run(opts runOptions) error {
 	if err != nil {
 		return err
 	}
+	// SubagentStop fires when a delegation reports back, with the agent id as
+	// the matcher subject and the report as the message.
+	if subTool, err = hooks.WrapSubagentStop(subTool, hookSet); err != nil {
+		return err
+	}
 	agentTools = append(agentTools, subTool)
 	readOnlyTools = append(readOnlyTools, subTool)
 
@@ -691,7 +696,7 @@ func run(opts runOptions) error {
 		},
 		Revoke: func() error { return trust.Revoke(root) },
 	}
-	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy, guard, tuiTrust)
+	return ui.RunTUI(ctx, pool[0], pool, agentTools, readOnlyTools, toolNames, skillLines, agentLines, mcpToolsets, mcpStates, mcpNotes, broker, bindSubNotifier, yoloTools, ui.CustomCommands{Catalog: cmdCatalog, Env: commandEnv}, ui.Resume{Asked: want.Asked, ID: want.ID}, session.Loading, policy, guard, tuiTrust, hookSet)
 }
 
 // headlessMode maps --mode onto the agent mode and the label the result

@@ -61,10 +61,10 @@ func TestABrokenFileIsReportedAndSkippedWhole(t *testing.T) {
 }
 
 func TestAnUnknownEventIsSaidOutLoud(t *testing.T) {
-	// A file naming UserPromptSubmit loads (unknown keys are ignored by the
-	// decoder) and would do nothing at all. Silence there is the worst answer:
-	// the user believes a hook is running.
-	p := writeHooks(t, "hooks.json", `{"UserPromptSubmit":[{"command":"x"}],"Stop":[{"command":"y"}]}`)
+	// A file naming an event dmcode does not wire loads nothing for it and would
+	// do nothing at all. Silence there is the worst answer: the user believes a
+	// hook is running.
+	p := writeHooks(t, "hooks.json", `{"Notification":[{"command":"x"}],"PermissionRequest":[{"command":"y"}]}`)
 	s := hooks.Load("", nil, p)
 	if s.Len() != 0 {
 		t.Errorf("nothing should have loaded, got %d hooks", s.Len())
@@ -73,10 +73,83 @@ func TestAnUnknownEventIsSaidOutLoud(t *testing.T) {
 		t.Fatalf("notes = %v, want one per unknown event", s.Notes)
 	}
 	joined := strings.Join(s.Notes, " ")
-	for _, want := range []string{"UserPromptSubmit", "Stop"} {
+	for _, want := range []string{"Notification", "PermissionRequest"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the note does not name %q: %s", want, joined)
 		}
+	}
+}
+
+func TestAllWiredEventsLoadAndRun(t *testing.T) {
+	p := writeHooks(t, "hooks.json", `{
+		"UserPromptSubmit":[{"command":"prompt-hook"}],
+		"SessionStart":[{"command":"start-hook"}],
+		"Stop":[{"command":"stop-hook"}],
+		"SubagentStop":[{"command":"sub-hook","matcher":"reviewer"},{"command":"sub-default"}],
+		"PreCompact":[{"command":"compact-hook"}]
+	}`)
+	ex, calls := fakeExec(t, map[string]answer{
+		"prompt-hook":  {out: `{"additionalContext":"from prompt hook"}`, code: 0},
+		"start-hook":   {out: "started", code: 0},
+		"stop-hook":    {out: "stopped", code: 0},
+		"sub-hook":     {out: "", code: 0},
+		"sub-default":  {out: "", code: 0},
+		"compact-hook": {out: "", code: 2},
+	})
+	s := hooks.Load("", ex, p)
+	if s.Len() != 6 {
+		t.Fatalf("loaded %d hooks, want 6", s.Len())
+	}
+	if out := s.UserPromptSubmit(context.Background(), "hello"); out.Context != "from prompt hook" {
+		t.Errorf("UserPromptSubmit context = %+v", out)
+	}
+	if out := s.SessionStart(context.Background(), "startup"); out.Deny {
+		t.Errorf("SessionStart unexpectedly denied: %+v", out)
+	}
+	if out := s.Stop(context.Background(), "done"); out.Deny {
+		t.Errorf("Stop denial must become a note, got %+v", out)
+	}
+	// The matcher limits the SubagentStop hook to the named agent.
+	s.SubagentStop(context.Background(), "reviewer", "report")
+	s.SubagentStop(context.Background(), "researcher", "report")
+	var ran []string
+	for _, c := range *calls {
+		ran = append(ran, c.command)
+	}
+	sub := 0
+	for _, r := range ran {
+		if r == "sub-hook" {
+			sub++
+		}
+	}
+	if sub != 1 {
+		t.Errorf("matched SubagentStop hook ran %d times, want once: %v", sub, ran)
+	}
+	if out := s.PreCompact(context.Background(), "old turns"); !out.Deny || !strings.Contains(out.Reason, "refused") {
+		t.Errorf("PreCompact exit 2 should deny: %+v", out)
+	}
+}
+
+func TestMatcherSelectsTools(t *testing.T) {
+	p := writeHooks(t, "hooks.json", `{"PreToolUse":[
+		{"command":"shell-only","matcher":"run_command"},
+		{"command":"mcp-only","matcher":"mcp_*"},
+		{"command":"all"}
+	]}`)
+	ex, calls := fakeExec(t, map[string]answer{})
+	s := hooks.Load("", ex, p)
+	s.Pre(context.Background(), "run_command", nil)
+	s.Pre(context.Background(), "mcp_github_search", nil)
+	s.Pre(context.Background(), "read_file", nil)
+	counts := map[string]int{}
+	for _, c := range *calls {
+		counts[c.command]++
+	}
+	if counts["shell-only"] != 1 || counts["mcp-only"] != 1 || counts["all"] != 3 {
+		t.Errorf("matcher counts = %v, want shell-only 1, mcp-only 1, all 3 (every hook ran on run_command? no)", counts)
+	}
+	if counts["shell-only"] != 1 || counts["mcp-only"] != 1 {
+		t.Errorf("a matcher hook ran on a tool it does not name: %v", counts)
 	}
 }
 

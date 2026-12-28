@@ -32,6 +32,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/editor/editor"
 	"github.com/dedomorozoff/dmcode/internal/editor/syntax"
 	"github.com/dedomorozoff/dmcode/internal/editor/vcs"
+	"github.com/dedomorozoff/dmcode/internal/hooks"
 	"github.com/dedomorozoff/dmcode/internal/host"
 	"github.com/dedomorozoff/dmcode/internal/i18n"
 	"github.com/dedomorozoff/dmcode/internal/imgprev"
@@ -385,6 +386,9 @@ type uiModel struct {
 	// trust is the workspace-trust decision main made before loading project
 	// hooks, MCP servers and executable commands, for /trust to show and change.
 	trust Trust
+	// hooks is the loaded hook set, for the lifecycle events the tool decorators
+	// cannot see: SessionStart, UserPromptSubmit, Stop and PreCompact.
+	hooks *hooks.Set
 	// gitState is the repository the session is working in, as of the last
 	// refresh: which branch, and how much of the tree is dirty. It is a value
 	// rather than a *vcs.Repo because the panel only ever draws the summary, and
@@ -2719,6 +2723,12 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.history = append(m.history, line{kindSys, note})
 			}
+			// Stop runs after the answer, so its notes are visible rows; a stop
+			// hook cannot un-say an answer that has already streamed.
+			if m.hooks != nil {
+				out := m.hooks.Stop(context.Background(), m.lastAgentText())
+				m.appendHookOutcome("Stop", out)
+			}
 		}
 		// A session file that could not be written is reported here, at the end
 		// of the turn that hit it, rather than from inside the write.
@@ -4590,6 +4600,14 @@ func (m *uiModel) compactCmd() tea.Cmd {
 		m.statusText = i18n.T("no model is configured")
 		return nil
 	}
+	if m.hooks != nil {
+		out := m.hooks.PreCompact(context.Background(), "")
+		m.appendHookOutcome("PreCompact", out)
+		if out.Deny {
+			m.statusText = i18n.T("compaction refused by a hook")
+			return nil
+		}
+	}
 	svc, sid := m.svc, m.sessionID
 	base := m.ctx
 	if base == nil {
@@ -5569,7 +5587,7 @@ func (r Resume) sessionToOpen() string {
 	return r.ID
 }
 
-func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch, policy *perm.Set, guard *budget.Guard, t Trust) error {
+func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agentTools, readOnlyTools []tool.Tool, toolNames, skillLines, agentLines []string, mcpToolsets []tool.Toolset, mcpStates []mcp.ServerState, mcpNotes []string, broker *ask.Broker, bindSub func(func(dmagent.SubEvent)), yoloTools []tool.Tool, custom CustomCommands, resume Resume, loading *discover.Launch, policy *perm.Set, guard *budget.Guard, t Trust, hookSet *hooks.Set) error {
 	if len(pool) == 0 {
 		pool = []config.Provider{p}
 	}
@@ -5581,6 +5599,7 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 	m.agentLines = agentLines
 	m.custom = custom
 	m.trust = t
+	m.hooks = hookSet
 	m.pool = pool
 	// The policy is shared with the tools main already wrapped: the mode move
 	// below is the same object the decorators consult, so the badge and the
@@ -5640,6 +5659,18 @@ func RunTUI(ctx context.Context, p config.Provider, pool []config.Provider, agen
 	// what makes the files its last turn wrote rewindable in this process, and a
 	// fresh id starts an empty stack of its own.
 	m.bindJournal()
+	// SessionStart runs once the session is settled and before the first frame.
+	// Its notes and context are transcript rows, so a hook that greets the
+	// session is visible rather than silent.
+	if m.hooks != nil {
+		m.hooks.SetSessionID(m.sessionID)
+		source := "startup"
+		if resumed != "" {
+			source = "resume"
+		}
+		out := m.hooks.SessionStart(ctx, source)
+		m.appendHookOutcome("SessionStart", out)
+	}
 
 	_, err = prog.Run()
 	// The transcript was on the alternate screen and is gone now, so this is the
@@ -5857,6 +5888,21 @@ func (m *uiModel) beginTurn(text string, imgs []imgprev.Attachment) tea.Cmd {
 	// input; drawing it again would put two copies of the same picture on
 	// screen, and dropping the attachment would remove one and leave the
 	// other. This is the moment it joins the conversation.
+	// UserPromptSubmit runs before the turn starts. A denial keeps the prompt
+	// out of the conversation entirely; context is shown and appended to what
+	// the model receives, while the transcript still shows the user's words.
+	sent := text
+	if m.hooks != nil {
+		out := m.hooks.UserPromptSubmit(context.Background(), text)
+		m.appendHookOutcome("UserPromptSubmit", out)
+		if out.Deny {
+			m.statusText = i18n.T("refused by a hook")
+			return nil
+		}
+		if out.Context != "" {
+			sent = text + "\n\n" + out.Context
+		}
+	}
 	m.showPreviews(imgs)
 	// The mark goes in before the previews, so its idx points at the first
 	// of them and a rewind truncates the whole turn away together: the
@@ -5874,5 +5920,5 @@ func (m *uiModel) beginTurn(text string, imgs []imgprev.Attachment) tea.Cmd {
 	m.layout()
 	m.followVP()
 	m.savePrompt(text)
-	return m.startTurn(text, imgs)
+	return m.startTurn(sent, imgs)
 }

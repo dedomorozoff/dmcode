@@ -57,6 +57,70 @@ func (h *hooked) ProcessRequest(_ agent.Context, req *model.LLMRequest) error {
 	return toolutils.PackTool(req, h)
 }
 
+// WrapSubagentStop puts the SubagentStop event around the delegation tool.
+// It is separate from WrapAll because the event belongs to one tool's after-
+// the-fact report, not to every pre/post call, and main knows which tool that
+// is while the hooks package does not.
+func WrapSubagentStop(t tool.Tool, s *Set) (tool.Tool, error) {
+	if s == nil || len(s.subStop) == 0 {
+		return t, nil
+	}
+	r, ok := t.(runnable)
+	if !ok {
+		return nil, fmt.Errorf("hooks: tool %q cannot be wrapped: it has no Declaration or Run", t.Name())
+	}
+	return &subagentHooked{runnable: r, set: s}, nil
+}
+
+type subagentHooked struct {
+	runnable
+	set *Set
+}
+
+func (h *subagentHooked) ProcessRequest(_ agent.Context, req *model.LLMRequest) error {
+	return toolutils.PackTool(req, h)
+}
+
+func (h *subagentHooked) Run(ctx agent.Context, args any) (map[string]any, error) {
+	result, err := h.runnable.Run(ctx, args)
+	input := asMap(args)
+	agentName := anyString(input["agent"])
+	if agentName == "" {
+		agentName = "default"
+	}
+	report := anyString(asMap(result)["report"])
+	out := h.set.SubagentStop(ctx, agentName, report)
+	if result == nil {
+		result = map[string]any{}
+	}
+	var carried []string
+	carried = append(carried, out.Notes...)
+	if out.Context != "" {
+		result["hook_context"] = join(anyString(result["hook_context"]), out.Context)
+	}
+	if len(carried) > 0 {
+		existing := stringList(result["hook_notes"])
+		result["hook_notes"] = append(existing, carried...)
+	}
+	return result, err
+}
+
+func stringList(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, e := range x {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func (h *hooked) Run(ctx agent.Context, args any) (map[string]any, error) {
 	input := asMap(args)
 

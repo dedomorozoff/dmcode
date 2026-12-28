@@ -103,15 +103,81 @@ func renderToolResultUncapped(resp map[string]any) string {
 // the same way with and without them — a second renderer would be a second
 // answer to how a result reads.
 func renderToolResultLimit(resp map[string]any, uncapped bool) string {
-	out := renderToolResultBody(resp, uncapped)
-	// A note is what a decorator added to a result that was otherwise fine — the
+	clean := resp
+	var hookLines []string
+	_, hasBlock := resp["blocked_by_hook"]
+	_, hasNotes := resp["hook_notes"]
+	_, hasCtx := resp["hook_context"]
+	if hasBlock || hasNotes || hasCtx {
+		clean = make(map[string]any, len(resp))
+		for k, v := range resp {
+			clean[k] = v
+		}
+		if blocked, _ := resp["blocked_by_hook"].(bool); blocked {
+			reason, _ := resp["reason"].(string)
+			if strings.TrimSpace(reason) == "" {
+				reason = i18n.T("a hook refused the call")
+			}
+			hookLines = append(hookLines, i18n.T("hook blocked: ")+reason)
+			delete(clean, "blocked_by_hook")
+			delete(clean, "reason")
+			delete(clean, "do_not_retry")
+			delete(clean, "what_to_do")
+		}
+		if notes := hookStringList(resp["hook_notes"]); len(notes) > 0 {
+			for _, n := range notes {
+				hookLines = append(hookLines, i18n.T("hook: ")+n)
+			}
+			delete(clean, "hook_notes")
+		}
+		if ctx, ok := resp["hook_context"].(string); ok && ctx != "" {
+			hookLines = append(hookLines, i18n.T("hook context: ")+ctx)
+			delete(clean, "hook_context")
+		}
+	}
+	out := ""
+	if len(clean) > 0 {
+		out = renderToolResultBody(clean, uncapped)
+	}
+	// A note is what a decorator added to a result that was otherwise fine - the
 	// reading budget's reminder is the one that exists today. The model reads it
 	// as part of the result, and so does the user: a program that quietly advises
 	// the agent is a program whose behaviour changes with nothing on screen.
 	if note, ok := resp["note"].(string); ok && note != "" {
-		out += "\n" + i18n.T("note: ") + note
+		if out != "" {
+			out += "\n"
+		}
+		out += i18n.T("note: ") + note
+	}
+	// Hook output and a hook block get their own visible line under the result,
+	// not only the JSON field the model reads: the user is looking at the same
+	// transcript and must be able to see why a hook spoke.
+	if len(hookLines) > 0 {
+		if out != "" {
+			out += "\n"
+		}
+		out += strings.Join(hookLines, "\n")
+	}
+	if out == "" {
+		return "no output"
 	}
 	return out
+}
+
+func hookStringList(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, e := range x {
+			if s, ok := e.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // renderToolResultBody is the rendering proper; the note is appended above so

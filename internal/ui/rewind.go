@@ -20,6 +20,7 @@ import (
 // it is what makes a rewind after a restart possible at all: the in-memory
 // journal starts as whatever the file holds.
 func (m *uiModel) bindJournal() {
+	m.syncHooksSession()
 	dir := dmtools.JournalDirFor(m.sessionID)
 	if dir == "" {
 		dmtools.CloseJournal()

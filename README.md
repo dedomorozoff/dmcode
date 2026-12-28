@@ -630,7 +630,27 @@ that blocks by exit status therefore has to end with `exit $LASTEXITCODE` in
 its PowerShell wrapper, or say `{"decision":"deny"}` on stdout — which works
 everywhere and is the better habit.
 
-Two events are wired in this version: `PreToolUse` and `PostToolUse`.
+Seven events are wired: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
+`SessionStart`, `Stop`, `SubagentStop` and `PreCompact`. An entry may carry a
+`matcher` — a tool name or `*` pattern for the tool events, an agent id for
+`SubagentStop` — and a hook with no matcher runs for every subject:
+
+```json
+{
+  "PreToolUse": [{"command": "guard-push.sh", "matcher": "run_command"}],
+  "UserPromptSubmit": [{"command": "add-context.sh"}],
+  "SessionStart": [{"command": "greet.sh"}],
+  "PreCompact": [{"command": "check-compact.sh"}],
+  "SubagentStop": [{"command": "log-report.sh", "matcher": "reviewer"}]
+}
+```
+
+`UserPromptSubmit` and `PreCompact` can block with exit `2` or
+`{"decision":"deny"}`; their `additionalContext` reaches the model. `Stop` and
+`SubagentStop` run after the answer/report exists, so a refusal there is shown
+as a note and cannot un-say it. A hook's output, block and context are drawn as
+their own transcript row under the result, not only in the JSON the model sees.
+A non-zero exit other than `2` never blocks.
 
 ## Your own commands
 
