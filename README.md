@@ -279,10 +279,29 @@ by the model, so they are checked against the same shell permission rules as
 `run_command`; a denied or unconfirmed check is reported as a failed check and
 counts as a refusal.
 
-The shell is not a sandbox: it reaches anything you can. A short list of
-catastrophic commands is refused outright — a recursive delete of a root
+When a tool fails, the model gets the error text plus a category it can act on:
+`fix_arguments` (the call was wrong), `retry` (may be transient; try at most
+once more), `do_not_retry` (another call cannot help) or `permission` (the
+policy or the operating system refused it), with a `what_to_do` instruction.
+`do_not_retry` and `permission` also set `do_not_retry: true`. The transcript
+shows the category under the error, and the point is to break the retry loop a
+bare error message invites.
+
+By default the shell is not a sandbox: it reaches anything you can. A short list
+of catastrophic commands is refused outright — a recursive delete of a root
 directory, a format, a raw write to a device, a force push, a forced clean, a
-hard reset — and the refusal says what to use instead.
+hard reset — and the refusal says what to use instead. When you want the
+operating system to hold the line as well, `--sandbox workspace` or `--sandbox
+read-only` (also `DMCODE_SANDBOX`, or `sandbox` in `settings.json`) wraps every
+shell command through the platform's own backend: `bwrap` (bubblewrap) on Linux,
+`sandbox-exec` on macOS. `workspace` allows writes inside the workspace and
+leaves the rest of the filesystem read-only; `read-only` refuses filesystem
+writes altogether. The network is denied inside an active profile unless you
+allow it with `--sandbox-net` / `DMCODE_SANDBOX_NET=1`. The status bar shows the
+profile, and an active profile that this machine cannot enforce — Windows has no
+user-mode filesystem sandbox dmcode can install — is reported as `UNSANDBOXED`
+and in the command result rather than silently trusted. Permission rules and a
+sandbox are meant to be worn together.
 
 It can also reach past the workspace on purpose:
 
@@ -324,6 +343,11 @@ or a remote one behind a URL:
   }
 }
 ```
+
+A project's `.mcp.json` is gated by workspace trust — see
+[Workspace trust](#workspace-trust) — because starting a stdio server runs a
+process and a remote URL sends the session's calls to someone else's endpoint.
+`~/.dmcode/mcp.json` is your own configuration and needs no trust.
 
 Servers come up lazily: a dead one costs nothing until a turn actually needs
 it, and its tools simply do not appear. `/tools` lists what is reachable, and
@@ -554,6 +578,12 @@ dmcode -p "review the diff" --output-format json | jq -r .result
 | `--verbose` | tool calls and results on stderr |
 | `-s [id]` | continue a saved conversation, exactly as in the interface |
 
+Global flags around the whole session: `-C <dir>` / `--dir` (working folder),
+`--trust` (allow this workspace's executable project configuration without
+storing a decision), `--no-project-config` (skip project hooks, MCP servers and
+commands), `--sandbox off|workspace|read-only`, `--sandbox-net`, `-e` (open the
+editor instead of the agent), `--version`.
+
 `json` is one object at the end: `result`, `session_id`, `model`, `mode`,
 `calls`, `context_window`, `usage`, and `error` when the turn failed.
 `stream-json` is one object per line — text deltas (with `replace` when the
@@ -620,10 +650,41 @@ error classification, and audit/redaction. A rule that covers `*` or names the
 server/tool therefore reaches an MCP call too, and every call and result appears
 in the audit journal with secrets redacted.
 
+## Workspace trust
+
+A cloned repository can ship `.dmcode/hooks.json`, `.mcp.json`, or a slash
+command with `` !`cmd` `` / `allowed-tools: run_command` — all three run commands
+on your machine. Before any of them is loaded, dmcode scans the workspace for
+executable configuration:
+
+- **Nothing executable?** There is nothing to trust and no prompt. Plain prompt
+  commands and the rest of the session work as before.
+- **Something executable?** An interactive start lists every file and command
+  and asks `trust [y/N]?`; anything except an explicit yes skips the project's
+  hooks, MCP servers and executable commands for this session. Global
+  configuration (`~/.dmcode/hooks.json`, `~/.dmcode/mcp.json`, global commands)
+  is yours and always loads.
+- **Headless `-p`** has nobody to ask, so it fails closed and names the files
+  unless you pass `--trust` (or `DMCODE_TRUST=1`) or `--no-project-config` (or
+  `DMCODE_NO_PROJECT_CONFIG=1`) to ignore project configuration altogether.
+
+The decision is stored in `~/.dmcode/trust.json` (`DMCODE_TRUST_FILE` moves it),
+keyed by workspace and by the SHA-256 of every trust-relevant file. Adding or
+editing one of those files — including a pull that drops a new hook into a
+previously trusted repository — invalidates the stored decision and asks again
+rather than running the change silently.
+
+`/trust` prints the status and what was found; `/trust trust` stores the
+approval and `/trust revoke` removes it. Both take effect on the **next start**:
+hooks, MCP servers and commands are wired around the decision made at startup,
+and the output says so instead of pretending the change is already live.
+
 ## Hooks
 
 `.dmcode/hooks.json` in the workspace and `~/.dmcode/hooks.json` for every
-project — both apply. A hook is a command run around a tool call:
+project — both apply once loaded. The workspace file is gated by
+[workspace trust](#workspace-trust); the global file is yours and always applies.
+A hook is a command run around a tool call:
 
 ```json
 {
@@ -688,6 +749,23 @@ session opens, `UserPromptSubmit` before the turn (a refusal exits `2` without
 asking the model) and `Stop` after the answer. With no transcript to draw in,
 their notes and context go to stderr as `dmcode: <event>: ...` lines.
 
+## Audit log and redaction
+
+Every tool call — built-in or MCP — is written to a local JSONL audit journal,
+one file per session under `~/.dmcode/audit` (`DMCODE_AUDIT_DIR` moves the
+root). A record names the time, session, tool, masked arguments, whether the
+call ran or was refused (`allow`, `deny`, `error`), the reason, duration and,
+for shell commands, the exit code. `/audit [n]` prints the newest entries
+(default 20) of the current session in the transcript; the files themselves
+never leave the machine.
+
+Secrets are redacted before they reach the journal, a transcript, an export, a
+JSON stream or the model's result: values dmcode already knows (the provider key
+from settings, and environment variables whose names say `TOKEN`, `SECRET`,
+`PASSWORD`, `API_KEY` and the like) plus recognizable `Bearer …` and `sk-…`
+shapes — replaced with `[REDACTED]` rather than silently removed. Redaction is
+pattern- and knowledge-based, not a guarantee against every secret shape.
+
 ## Your own commands
 
 A Markdown file in `.dmcode/commands/` becomes a slash command. The file name is
@@ -706,7 +784,10 @@ and say nothing about style.
 `.opencode/commands/` and `.claude/commands/` are read too, and so are the
 global folders (`~/.config/dmcode/commands`, `~/.config/opencode/commands`,
 `~/.claude/commands`). The project beats the global folder, the same way skills
-work — a repository that ships `/review` means it.
+work — a repository that ships `/review` means it. Project command files sit
+behind [workspace trust](#workspace-trust): a command that can execute something
+is skipped until the workspace is trusted, and declining trust skips the
+project's command files while the global ones stay available.
 
 The body is a prompt with three holes in it:
 
@@ -1059,7 +1140,9 @@ sidebar's `CHANGES` list, opens that one file.
 It is a real editor, not a viewer: syntax highlighting, a project tree, a git
 panel with inline diffs and blame, a terminal, fuzzy file finding, splits,
 bookmarks, multi-cursor editing (`alt+d`, `alt+click`), LSP completion and
-go-to-definition.
+go-to-definition. Saving writes atomically through the same writer the agent's
+tools use, records the change in `CHANGES` and puts the previous content in the
+undo journal, so `ctrl+z` takes back an editor save as well as a tool write.
 
 The two modes share one screen rather than one window per thing. The transcript
 stays in the main area when the editor is closed, the panel toggles stay live in
@@ -1167,7 +1250,7 @@ refresh (the start, the end of a turn, a `/cd`, leaving the editor), read off
 the frame rather than on it, so an unreadable tree says `status unavailable`
 instead of printing zeros about a clean tree nobody checked.
 
-Commands: `/setup` `/models` `/model <id>` `/tools` `/skills` `/agents` `/history` `/lang` `/mode` `/cd` `/mouse` `/proxy` `/new` `/sessions` `/resume` `/rewind` `/compact` `/export <file.md>` `/todo` `/changes` `/editor` `/image` `/unimage` `/stats` `/clear` `/copy` `/sidebar` `/debug` `/help` `/quit`
+Commands: `/setup` `/models` `/model <id>` `/tools` `/skills` `/agents` `/history` `/lang` `/theme` `/mode` `/cd` `/mouse` `/proxy` `/new` `/sessions` `/resume` `/rewind` `/compact` `/export <file.md>` `/todo` `/changes` `/expand` `/editor` `/image` `/unimage` `/stats` `/trust` `/audit` `/auto_verify` `/clear` `/copy` `/sidebar` `/debug` `/help` `/quit`
 
 ## Commands
 
@@ -1237,7 +1320,9 @@ a restart. Set `DMCODE_SESSIONS_DIR` to keep them beside a project instead.
 - **`ctrl+z` also puts the files back.** A turn journal records every write with
   the content it replaced and whether the file existed at all; `move_file` and
   `delete_file` record enough to invert themselves, so a rename comes back as a
-  rename and a deletion as the file. Restores go in reverse order, so two writes
+  rename and a deletion as the file. Saves from the editor go through the same
+  atomic writer and journal, so a file you edited by hand is counted and put
+  back too. Restores go in reverse order, so two writes
   to one file land where the first of them found it, and a file written, moved
   and then edited lands exactly where the turn began. The transcript says what
   came back — `files restored on disk: a.go, b.go` — because a rewind that
@@ -1321,7 +1406,19 @@ interrupts a sub-agent's model call mid-stream; closing an editor terminal
 takes down its shell's tree too. The workspace
 boundary is a lexical check at resolve time; the tools
 that open files close the symlink gap themselves, but `grep` skipping symlinks
-means it will not follow one to a file outside the tree. Pictures reach only
+means it will not follow one to a file outside the tree.
+
+Shell sandbox profiles are only as strong as the platform backend: Linux needs
+`bwrap` (bubblewrap) in `PATH` and macOS uses `sandbox-exec`; there is no
+user-mode filesystem sandbox dmcode can install on Windows, so an active profile
+there is reported as `UNSANDBOXED` and the command runs without it rather than
+pretending to be confined. Redaction covers known configured secrets and
+recognizable `Bearer`/`sk-` shapes, not every possible secret format; the audit
+journal is local and nobody has reviewed it as a tamper-proof log. Workspace
+trust is checked at start-up, so `/trust` changes take effect only on the next
+run.
+
+Pictures reach only
 providers on the `/chat/completions` wire, and `ctrl+v` pastes the clipboard's
 image on Windows, Linux (via `wl-clipboard` or `xclip`) and macOS (via
 `osascript`) — with no such tool installed it pastes text, as it always did. A
@@ -1418,27 +1515,40 @@ plus `.deb`, `.rpm`, an Arch package and a Windows zip.
 main.go              chains the packages together, nothing else
 internal/agent       the agent, its instructions, sub-agents, the mode switch
 internal/ask         the ask_user broker and its timer
+internal/atomicfile  temp-file-and-rename writes shared by tools and the editor
+internal/audit       per-session JSONL journal of tool calls, wrapped outermost
+internal/budget      the soft limit on a run of read-only tool calls
 internal/clipimg     reads a picture off the system clipboard (Windows DIB; wl-paste/xclip on Linux; osascript on macOS)
+internal/commands    workspace slash commands loaded from Markdown files
 internal/compact     manual /compact: summarize older events and append the summary
 internal/config      endpoints, the provider presets, the setup wizard, the proxy
 internal/eval        the eval suite: task loading, fixture runs, grading, results
 internal/export      a stored conversation as one Markdown document, tools folded
 internal/discover    finds the providers that actually answer, starts llama-server
 internal/editor      the workspace editor: tree, git, terminal, splits, LSP, picture view
+internal/hooks       lifecycle commands around tool calls and session events
 internal/i18n        English source strings and the Russian catalog
 internal/imgprev     draws an image as coloured half-blocks, reduces it for the wire,
                      and decodes an animation frame by frame for the editor
-internal/llm         OpenAI-compatible wire, failover, retries
+internal/llm         OpenAI-compatible wire, failover, retries, context budget
 internal/mcp         external MCP servers and their config
 internal/memsession  the session store and its JSONL persistence
 internal/pathnorm    one spelling of a path, so two names for one file compare equal
+internal/perm        permission rules and the policy decorator around every tool
 internal/rag         the local BM25 index and its session-history loader
+internal/redact      secret masking for results, audit, exports and JSON streams
+internal/sandbox     shell sandbox profiles (bwrap on Linux, sandbox-exec on macOS)
 internal/settings    ~/.dmcode/settings.json — saved provider, model, proxy, language
 internal/skills      OpenCode-compatible skill discovery and the skill tool
+internal/subagents   workspace agent definitions for sub_agent
+internal/theme       shared dark/light palette for the chat and the editor
 internal/todo        the agent's plan
+internal/toolerr     classifies tool errors into actionable categories for the model
 internal/tools       the workspace tools, the boundary they are confined to,
                      the change tally and the turn journal ctrl+z reads
+internal/trust       workspace trust gate for hooks, MCP servers and executable commands
 internal/ui          the Bubble Tea terminal interface
+internal/verify      detects a project's own checks and summarizes their results
 ```
 
 ## Configuration
@@ -1452,7 +1562,14 @@ model replaces.
 |---|---|
 | `DMCODE_SETTINGS_PATH` | where `settings.json` lives (default `~/.dmcode/settings.json`) |
 | `DMCODE_SESSIONS_DIR` | where conversations are kept (default `~/.dmcode/sessions`) |
+| `DMCODE_CHECKPOINTS_DIR` | where the undo journal and blobs live (default `~/.dmcode/checkpoints`) |
+| `DMCODE_AUDIT_DIR` | where the audit journal lives (default `~/.dmcode/audit`) |
+| `DMCODE_TRUST_FILE` | where workspace trust decisions are stored (default `~/.dmcode/trust.json`) |
 | `DMCODE_RAG_DIR` | where the local retrieval index lives (default `~/.dmcode/rag`) |
+| `DMCODE_TRUST` | `1`/`true`/`yes` trusts the workspace's executable config for this run (`--trust`) |
+| `DMCODE_NO_PROJECT_CONFIG` | `1`/`true`/`yes` skips project hooks, MCP servers and commands (`--no-project-config`) |
+| `DMCODE_SANDBOX` | shell sandbox profile: `off`, `workspace` or `read-only` |
+| `DMCODE_SANDBOX_NET` | `1`/`true`/`yes` allows network inside an active sandbox profile |
 | `DMCODE_LLM_RETRIES` | attempts per endpoint before failing over (default 3) |
 | `DMCODE_LLM_RETRY_MS` | first backoff pause, doubling after that (default 500) |
 | `DMCODE_ASK_TIMEOUT` | seconds before a question picks its own recommended answer (**default 0 — off**) |
@@ -1479,13 +1596,15 @@ needs a real figure rather than a guess.
 ## Roadmap
 
 The current plan is [PLAN.md](PLAN.md); [ROADMAP.md](ROADMAP.md) keeps the
-feature history. The open priorities now are the trust boundary (workspace
-trust for project hooks/MCP/commands, MCP under the permission decorator, a
-shell sandbox, the editor's saves in the rollback journal), a measurable eval
-and verification loop, and the remaining headless/TUI parity items. Context
-detection for local models, `--version`/headless smoke checks, `auto-edit`,
-`@path` completion, the light/dark theme, turn rhythm and the editor palette
-have landed.
+feature history. The trust boundary landed in v0.3.0 — workspace trust for
+project hooks/MCP/commands, MCP tools under the shared permission and audit
+chain, shell sandbox profiles with honest platform reporting, editor saves in
+the atomic writer and undo journal — alongside lifecycle hook events, project
+verification (`verify` and `/auto_verify`), classified tool errors, the eval
+harness with a first baseline, and the local context-detection fix. What remains
+open is the longer Phase 3–4 work in [PLAN.md](PLAN.md): broader eval coverage
+(more tasks, a local-model baseline, a second hosted model), autonomy and
+long-session improvements, and distribution/UX polish.
 
 ## License
 

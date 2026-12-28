@@ -1,3 +1,210 @@
+# dmCode v0.3.0
+
+v0.3.0 closes the trust boundary around a workspace and makes the agent's work
+measurable. Project hooks, MCP servers and executable slash commands now go
+through a workspace trust gate; MCP tools run through the same permissions,
+hooks, error classification and audit chain as the built-in tools; shell
+commands can run under an OS sandbox profile; and every tool call leaves a local
+audit record with secrets redacted. On the agent side, `verify` runs the project's
+own checks, `/auto_verify` decides whether edits trigger them, tool errors carry
+a category the model can act on, stale reads are refused on write, and the
+editor's saves join the undo journal. A local context-detection fix keeps local
+models inside the context they actually have, and an eval harness records the
+first reproducible baseline.
+
+## Install
+
+```bash
+# macOS / Linux / BSD
+curl -fsSL https://raw.githubusercontent.com/dedomorozoff/dmcode/main/install.sh | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/dedomorozoff/dmcode/main/install.ps1 | iex
+```
+
+Or from a checkout:
+
+```bash
+make install       # -> $(go env GOBIN), or GOPATH/bin
+```
+
+Or with Go 1.26+:
+
+```bash
+go install github.com/dedomorozoff/dmcode@v0.3.0
+```
+
+## What's new since v0.2.6
+
+### The local endpoint's context window wins
+
+The output budget used to be computed from a model-name table (qwen = 32k) even
+when the local endpoint enforced 8k or 16k, so the very first prompt plus
+`max_tokens` could exceed the real window. The endpoint's own figure now wins:
+`/v1/models` fields, llama.cpp `/props` and Ollama `/api/ps`, for explicit
+endpoints, `/setup` and local free providers. The chat client estimates the
+prompt and the tool schemas, trims the least useful tools on small windows,
+reserves room for the answer, and reports a typed `ContextExceededError` before
+sending when even the smallest request cannot fit. Images count as a fixed
+vision cost rather than base64 text, and an explicit caller budget is left
+untouched.
+
+### Workspace trust
+
+A cloned repository can ship `.dmcode/hooks.json`, `.mcp.json`, or a slash
+command that executes commands. Before any of them is loaded, dmcode scans the
+workspace for executable configuration:
+
+- With nothing executable there is no prompt and no change.
+- An interactive start lists every finding and asks `trust [y/N]?`; anything but
+  an explicit yes skips the project's hooks, MCP servers and executable commands
+  for that session. Global configuration (`~/.dmcode/hooks.json`,
+  `~/.dmcode/mcp.json`, global commands) is yours and always loads.
+- Headless `-p` fails closed and names the files unless you pass `--trust`
+  (`DMCODE_TRUST=1`) or `--no-project-config` (`DMCODE_NO_PROJECT_CONFIG=1`).
+
+The decision lives in `~/.dmcode/trust.json` (`DMCODE_TRUST_FILE` moves it),
+keyed by workspace and by the SHA-256 of every trust-relevant file. Adding or
+editing one of them — including a pull that drops a new hook into a previously
+trusted repository — invalidates the decision and asks again. `/trust` prints
+the status and findings, `/trust trust` stores the approval, `/trust revoke`
+removes it; changes take effect on the next start because hooks, MCP servers and
+commands are wired around the startup decision.
+
+### MCP tools in the same chain as built-in tools
+
+MCP tools were outside the permission decorator, because they arrive through
+`llmagent.Config.Toolsets` rather than as flat tools. Each server's tools are now
+wrapped in the same chain — budget, permissions (action `mcp`, resource
+`server/tool`), hooks, error classification and audit — so a rule naming `*` or
+`server/tool` reaches an MCP call, and every call and result lands in the audit
+journal with secrets redacted. A rule naming only `shell` still does not imply
+that an opaque MCP tool runs commands; the policy sees the `mcp` action and the
+resource it was given.
+
+### Shell sandbox profiles
+
+By default the shell is still not a sandbox, and the short list of catastrophic
+commands stays refused. For an OS-enforced boundary, `--sandbox workspace` or
+`--sandbox read-only` (also `DMCODE_SANDBOX` or `sandbox` in `settings.json`)
+wraps shell commands through the platform backend: `bwrap` (bubblewrap) on
+Linux and `sandbox-exec` on macOS. `workspace` allows writes inside the
+workspace and leaves the rest of the filesystem read-only; `read-only` refuses
+filesystem writes altogether. Network is denied inside an active profile unless
+allowed with `--sandbox-net` / `DMCODE_SANDBOX_NET=1`.
+
+The status bar shows the active profile. A profile this machine cannot enforce —
+Windows has no user-mode filesystem sandbox dmcode can install — is reported as
+`UNSANDBOXED` and in the command result rather than silently trusted. Permission
+rules and a sandbox are meant to be worn together.
+
+### Audit log and redaction
+
+Every tool call — built-in or MCP — is written to a local JSONL audit journal,
+one file per session under `~/.dmcode/audit` (`DMCODE_AUDIT_DIR` moves the root):
+time, session, tool, masked arguments, decision (`allow`, `deny`, `error`),
+reason, duration and, for shell commands, the exit code. `/audit [n]` prints the
+newest entries (default 20) of the current session in the transcript; the files
+never leave the machine.
+
+Secrets are replaced with `[REDACTED]` before they reach the journal, a
+transcript, an export, a JSON stream or the model's result: values dmcode
+already knows (the provider key from settings, and environment variables whose
+names say `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY` and the like) plus
+recognizable `Bearer …` and `sk-…` shapes.
+
+### Lifecycle hooks and visible output
+
+Hooks now cover seven events — `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
+`SessionStart`, `Stop`, `SubagentStop` and `PreCompact` — and an entry may carry
+a `matcher` (a tool name or `*` pattern for tool events, an agent id for
+`SubagentStop`); no matcher runs for every subject. `UserPromptSubmit` and
+`PreCompact` can block, and their `additionalContext` reaches the model; `Stop`
+and `SubagentStop` run after the answer exists, so a refusal there is a note and
+cannot un-say it. A hook's output, block and context are drawn as their own
+transcript rows rather than only being sent to the model. Headless `-p` fires
+`SessionStart`, `UserPromptSubmit` and `Stop` and prints notes/context to stderr.
+
+### Verification: `verify` and `/auto_verify`
+
+`verify` runs the checks a project already declares — `go.mod` (`go test ./...`,
+`go vet ./...`), `package.json` (`npm test`, lint and typecheck scripts),
+`Cargo.toml`, pytest configuration and a Makefile `test` target — or one command
+the agent names, through the same permission gate and sandbox as `run_command`.
+The result is structured (pass/fail per check, exit code, duration, error
+excerpt) and drawn as its own block. The agent instruction asks it to verify
+before reporting a code change and say what verify said, or explain why no check
+ran for a docs or trivial edit.
+
+`/auto_verify off|ask|always` (in `settings.json` as `auto_verify`) decides what
+follows a successful `write_file`, `edit_file` or `apply_patch`: `off` does
+nothing (default), `ask` attaches a reminder naming the fast checks, `always`
+runs the fast checks immediately and attaches their result to the edit. Heavy
+test suites are never started automatically. Detected and auto-verify checks are
+authorized through the shell permission policy, so a denied or unconfirmed check
+is reported as a failed check and counts as a refusal.
+
+### Safer edits and editor saves
+
+Every `read_file` result carries a `hash` of the whole file. Passing it as
+`expected_hash` to `edit_file` or `write_file` refuses the write when the file
+changed since the read — naming both hashes and saying to read it again — instead
+of silently overwriting a concurrent edit. A write whose result is
+byte-identical to what is on disk touches nothing, reports no diff and stays out
+of the change list and undo journal.
+
+Editor saves now go through the shared atomic writer and undo journal
+(`internal/atomicfile`), so a manual save is recorded in `CHANGES` and `ctrl+z`
+puts the previous content back just as it does for a tool write.
+
+### Tool errors that say what to do
+
+A failing tool returns its error text plus a category the model can act on:
+`fix_arguments` (the call was wrong), `retry` (may be transient; try at most once
+more), `do_not_retry` (another call cannot help) or `permission` (the policy or
+the OS refused it), with a `what_to_do` instruction. `do_not_retry` and
+`permission` also set `do_not_retry: true`. The transcript shows the category
+under the error, aiming to break the retry loop a bare error invites.
+
+### The eval harness and first baseline
+
+`dmcode eval --suite evals` (or `make eval`) copies each fixture task to a
+temporary workspace, runs the built binary headless with isolated state, measures
+the diff, executes the grader commands and writes a dated JSON result under
+`evals/results/`. Options include `--task`, `--binary`, `--result-dir`,
+`--no-save`, `--keep-work` and `--delay` for rate-limited endpoints. The first
+committed baseline (`evals/results/2026-12-28-190349Z-1e17e60-deepseek-v4-1-flash-1017.json`)
+ran three tasks end to end: 3/3 passed, 21 model calls, 30 406 tokens.
+
+### Smaller things
+
+- **Makefile gates:** `make smoke` builds the real binary and drives
+  `--version` plus a headless turn against an in-process fake endpoint;
+  `make test-repeat` repeats and shuffles the critical packages; `make cover`
+  reports coverage.
+- **Test hygiene:** a guard fails on debug prints left in tests, flaky
+  background-command waits were removed, and tests no longer touch the real
+  clipboard. `PARITY.md`, `README.md` and `ROADMAP.md` were brought back in line
+  with the code.
+- **`--version`**, `-e`, `--trust`, `--no-project-config`, `--sandbox` and
+  `--sandbox-net` are documented in the README alongside the new environment
+  variables.
+
+## Known limitations
+
+Shell sandbox profiles are only as strong as the platform backend: Linux needs
+`bwrap` in `PATH`, macOS uses `sandbox-exec`, and Windows has no backend dmcode
+can enforce, so an active profile there reports `UNSANDBOXED` and runs without
+it. Redaction covers known configured secrets and recognizable `Bearer`/`sk-`
+shapes, not every possible secret format, and the audit journal is a local log
+rather than a tamper-proof record. Workspace trust changes via `/trust` take
+effect on the next start. The eval baseline is three tasks on one hosted model;
+a local-model and multi-model baseline is still to come. `AGENTS.md` keeps the
+maintained list of behaviors covered by tests but not yet driven by a live
+model.
+
 # dmCode v0.2.6
 
 v0.2.6 hands the shape of a turn to you. Permissions, hooks, slash commands and
