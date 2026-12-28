@@ -22,6 +22,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/dedomorozoff/dmcode/internal/memsession"
+	"github.com/dedomorozoff/dmcode/internal/redact"
 )
 
 // Options are what the document says about itself.
@@ -89,7 +90,11 @@ func Markdown(tr memsession.Transcript, opts Options) string {
 			b.WriteString("\n")
 		}
 	}
-	return b.String()
+	// The export is a file someone will paste or attach somewhere. Secrets the
+	// session knew — the provider key, a Bearer token from a tool result — are
+	// replaced here even if an older session stored them before redaction was
+	// applied at the tool boundary.
+	return redact.Text(b.String())
 }
 
 // writeEntries draws the prose and folds the tool traffic.

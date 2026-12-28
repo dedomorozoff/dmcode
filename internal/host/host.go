@@ -19,6 +19,7 @@ import (
 	"google.golang.org/genai"
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
+	"github.com/dedomorozoff/dmcode/internal/audit"
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/llm"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
@@ -103,6 +104,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if dir := dmtools.JournalDirFor(id); dir != "" {
 		_ = dmtools.OpenJournal(dir)
 	}
+	audit.SetSession(id)
 	return &Session{Runner: r, Store: store, UserID: UserID, SessionID: id}, nil
 }
 

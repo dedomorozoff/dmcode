@@ -146,6 +146,7 @@ func (m *uiModel) helpRows(inner int) []string {
 	entry("/proxy", "HTTP proxy dialog")
 	entry("/lang", "interface language")
 	entry("/trust", "workspace trust status (/trust trust, /trust revoke)")
+	entry("/audit [n]", "recent tool calls from this session's local audit log")
 	entry("/debug", "transcript diagnostics")
 	entry("/help", "print this reference to the transcript")
 	entry("/quit", "exit dmcode")

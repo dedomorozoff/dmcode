@@ -13,7 +13,36 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/dedomorozoff/dmcode/internal/memsession"
+	"github.com/dedomorozoff/dmcode/internal/redact"
 )
+
+func TestTheExportNeverCarriesASecret(t *testing.T) {
+	redact.Reset()
+	t.Cleanup(redact.Reset)
+	redact.Register("settings-key-123456")
+	tr := memsession.Transcript{
+		ID: "s-secret",
+		Turns: []memsession.Turn{{
+			User: "print the key",
+			Entries: []memsession.Entry{
+				{Kind: memsession.EntryAgent, Text: "The key is settings-key-123456 and Bearer abcdef1234567890."},
+				{Kind: memsession.EntryToolResult, Result: &genai.FunctionResponse{
+					Name:     "run_command",
+					Response: map[string]any{"output": "token settings-key-123456 sk-abcdefghijklmnop"},
+				}},
+			},
+		}},
+	}
+	doc := Markdown(tr, Options{Now: time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)})
+	for _, leak := range []string{"settings-key-123456", "abcdef1234567890", "sk-abcdefghijklmnop"} {
+		if strings.Contains(doc, leak) {
+			t.Errorf("the export leaked %q:\n%s", leak, doc)
+		}
+	}
+	if !strings.Contains(doc, redact.Marker) {
+		t.Errorf("the export has no redaction marker:\n%s", doc)
+	}
+}
 
 func testDoc(t *testing.T) string {
 	t.Helper()

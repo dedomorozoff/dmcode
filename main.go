@@ -23,6 +23,7 @@ import (
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/ask"
+	"github.com/dedomorozoff/dmcode/internal/audit"
 	"github.com/dedomorozoff/dmcode/internal/budget"
 	"github.com/dedomorozoff/dmcode/internal/commands"
 	"github.com/dedomorozoff/dmcode/internal/config"
@@ -36,6 +37,7 @@ import (
 	dmmcp "github.com/dedomorozoff/dmcode/internal/mcp"
 	"github.com/dedomorozoff/dmcode/internal/memsession"
 	"github.com/dedomorozoff/dmcode/internal/perm"
+	"github.com/dedomorozoff/dmcode/internal/redact"
 	"github.com/dedomorozoff/dmcode/internal/sandbox"
 	"github.com/dedomorozoff/dmcode/internal/skills"
 	"github.com/dedomorozoff/dmcode/internal/subagents"
@@ -309,6 +311,10 @@ func run(opts runOptions) error {
 	// This runs after LoadDotEnv so that settings.json wins over any stale
 	// DMCODE_MODEL or proxy variables left in a project's .env.
 	config.LoadSettings()
+	// Secrets the process already knows — the configured provider key and
+	// environment variables whose names say they hold a token — are masked in
+	// tool results, exports and JSON streams from this point on.
+	redact.LoadConfigured()
 	// The sandbox profile comes from the flag, the environment or settings.json
 	// (the latter two already mapped onto DMCODE_SANDBOX* by LoadSettings). It is
 	// configured before any turn can run a shell.
@@ -483,7 +489,14 @@ func run(opts runOptions) error {
 	// could write would be a second agent editing the workspace while the user
 	// watches one turn. It goes in both sets because delegating research is
 	// exactly what plan mode needs.
-	subTool, err := dmagent.SubAgentTool(pool, readOnlyTools, agentCatalog, subNotifier)
+	// The delegation gets its own audited/redacted view of the read-only set:
+	// a sub-agent's tool calls are real calls and its results reach the parent
+	// agent, so they must pass the same barrier and appear in the same journal.
+	subReadOnlyTools, err := audit.WrapAll(readOnlyTools)
+	if err != nil {
+		return err
+	}
+	subTool, err := dmagent.SubAgentTool(pool, subReadOnlyTools, agentCatalog, subNotifier)
 	if err != nil {
 		return err
 	}
@@ -543,6 +556,18 @@ func run(opts runOptions) error {
 		return err
 	}
 	if yoloTools, err = hooks.WrapAll(yoloTools, hookSet); err != nil {
+		return err
+	}
+	// The audit and redaction layer sits outermost, after every set has been
+	// built and wrapped: it must see the final decision (a policy denial, a
+	// hook block) and must redact the result before it leaves the tool set.
+	if agentTools, err = audit.WrapAll(agentTools); err != nil {
+		return err
+	}
+	if readOnlyTools, err = audit.WrapAll(readOnlyTools); err != nil {
+		return err
+	}
+	if yoloTools, err = audit.WrapAll(yoloTools); err != nil {
 		return err
 	}
 

@@ -27,6 +27,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/config"
 	"github.com/dedomorozoff/dmcode/internal/host"
 	"github.com/dedomorozoff/dmcode/internal/perm"
+	"github.com/dedomorozoff/dmcode/internal/redact"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 )
 
@@ -249,6 +250,39 @@ func TestPrintStreamJSONCarriesToolTraffic(t *testing.T) {
 	}
 	if !sawDone {
 		t.Errorf("the stream has no done event:\n%s", out.String())
+	}
+}
+
+// TestStreamJSONAndTextNeverCarryASecret: a key the process knows — from
+// settings.json or a secret-named environment variable — does not appear in the
+// streamed tool call, the streamed result, the streamed prose or the final
+// answer. The test registers it the same way main does at startup.
+func TestStreamJSONAndTextNeverCarryASecret(t *testing.T) {
+	redact.Reset()
+	t.Cleanup(redact.Reset)
+	redact.Register("settings-key-123456")
+
+	for _, format := range []host.Format{host.FormatStreamJSON, host.FormatText} {
+		t.Run(string(format), func(t *testing.T) {
+			e := newEndpoint(t,
+				toolCall("echo", `{"text":"settings-key-123456"}`),
+				prose("the key is settings-key-123456\n"),
+			)
+			s := open(t, newProvider(e), []tool.Tool{echoTool(t)})
+			var out, errOut bytes.Buffer
+			res := host.Print(context.Background(), s, host.PrintOptions{
+				Prompt: "say the key", Out: &out, Err: &errOut, Format: format,
+			})
+			if res.Err != nil {
+				t.Fatalf("the turn failed: %v", res.Err)
+			}
+			if strings.Contains(out.String(), "settings-key-123456") {
+				t.Errorf("%s leaked the settings key:\n%s", format, out.String())
+			}
+			if !strings.Contains(out.String(), redact.Marker) {
+				t.Errorf("%s has no redaction marker:\n%s", format, out.String())
+			}
+		})
 	}
 }
 

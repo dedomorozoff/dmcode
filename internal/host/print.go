@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/dedomorozoff/dmcode/internal/redact"
 	"github.com/dedomorozoff/dmcode/internal/textround"
 )
 
@@ -108,7 +109,7 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 		switch opts.Format {
 		case FormatJSON:
 			payload := map[string]any{
-				"result":         answer.String(),
+				"result":         redact.Text(answer.String()),
 				"session_id":     res.SessionID,
 				"model":          opts.Model,
 				"mode":           opts.Mode,
@@ -126,7 +127,7 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 		case FormatStreamJSON:
 			done := map[string]any{
 				"type":       "done",
-				"result":     answer.String(),
+				"result":     redact.Text(answer.String()),
 				"session_id": res.SessionID,
 				"mode":       opts.Mode,
 				"calls":      res.Calls,
@@ -209,7 +210,7 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 			}
 			buf.WriteString(delta)
 			if opts.Format == FormatStreamJSON {
-				ev := map[string]any{"type": "text", "text": delta}
+				ev := map[string]any{"type": "text", "text": redact.Text(delta)}
 				if replace {
 					ev["replace"] = true
 				}
@@ -222,11 +223,12 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 		}
 
 		for _, call := range calls {
+			cleanArgs := redact.Value(call.Args)
 			if opts.Format == FormatStreamJSON {
-				_ = enc.Encode(map[string]any{"type": "tool_call", "name": call.Name, "input": call.Args})
+				_ = enc.Encode(map[string]any{"type": "tool_call", "name": call.Name, "input": cleanArgs})
 			}
 			if opts.Verbose {
-				fmt.Fprintf(opts.Err, "→ %s %s\n", call.Name, oneLineJSON(call.Args, 200))
+				fmt.Fprintf(opts.Err, "→ %s %s\n", call.Name, oneLineJSON(cleanArgs, 200))
 			}
 		}
 		for _, result := range results {
@@ -236,7 +238,7 @@ func Print(ctx context.Context, s *Session, opts PrintOptions) Result {
 					"type":   "tool_result",
 					"name":   result.Name,
 					"ok":     ok,
-					"output": oneLineJSON(result.Response, 2000),
+					"output": oneLineJSON(redact.Value(result.Response), 2000),
 				})
 			}
 			if opts.Verbose {
@@ -273,6 +275,7 @@ func flushRound(answer *strings.Builder, out io.Writer, text string, format Form
 	if text == "" {
 		return
 	}
+	text = redact.Text(text)
 	sep := ""
 	if answer.Len() > 0 && !strings.HasSuffix(answer.String(), "\n") {
 		sep = "\n"

@@ -23,6 +23,7 @@ import (
 
 	dmagent "github.com/dedomorozoff/dmcode/internal/agent"
 	"github.com/dedomorozoff/dmcode/internal/ask"
+	"github.com/dedomorozoff/dmcode/internal/audit"
 	"github.com/dedomorozoff/dmcode/internal/budget"
 	"github.com/dedomorozoff/dmcode/internal/commands"
 	"github.com/dedomorozoff/dmcode/internal/compact"
@@ -1387,6 +1388,10 @@ func (m *uiModel) builtinCommands() []command {
 			m.showTrust("")
 			return nil
 		}},
+		{name: "audit", desc: i18n.T("recent tool calls from this session's local audit log"), run: func(m *uiModel) tea.Cmd {
+			m.showAudit("")
+			return nil
+		}},
 		{name: "help", desc: i18n.T("show the hotkeys"), run: func(m *uiModel) tea.Cmd {
 			m.history = append(m.history,
 				line{kindSys, i18n.T("ctrl+p — commands · ctrl+b — panel · ctrl+y — copy reply · ctrl+l — clear · ctrl+n — new session")},
@@ -2344,6 +2349,10 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if arg, ok := commandArg(text, "/trust"); ok {
 				m.showTrust(arg)
+				return m, nil
+			}
+			if arg, ok := commandArg(text, "/audit"); ok {
+				m.showAudit(arg)
 				return m, nil
 			}
 			if arg, ok := commandArg(text, "/resume"); ok {
@@ -4715,6 +4724,9 @@ func (m *uiModel) retryNotifier() func(llm.RetryEvent) {
 func (m *uiModel) startTurn(text string, imgs []imgprev.Attachment) tea.Cmd {
 	p := m.prog
 	r, userID, sessionID := m.runner, "user", m.sessionID
+	// Tools record their calls under the session that is running them, so a
+	// switched conversation writes to its own audit file.
+	audit.SetSession(sessionID)
 	turnCtx, cancel := context.WithCancel(context.Background())
 	m.cancelTurn = cancel
 	m.turnCount++

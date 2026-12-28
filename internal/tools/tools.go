@@ -25,6 +25,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/atomicfile"
 	"github.com/dedomorozoff/dmcode/internal/lspmgr"
 	"github.com/dedomorozoff/dmcode/internal/pathnorm"
+	"github.com/dedomorozoff/dmcode/internal/redact"
 	"github.com/dedomorozoff/dmcode/internal/sandbox"
 	"github.com/dedomorozoff/dmcode/internal/todo"
 )
@@ -1318,6 +1319,9 @@ type runCommandResult struct {
 	Command string `json:"command,omitempty"`
 	// Seconds is the ceiling the command runs under.
 	Seconds int `json:"seconds,omitempty"`
+	// ExitCode is the process exit status when it was not zero. The audit log
+	// reads it from the result; a successful command omits the field.
+	ExitCode int `json:"exit_code,omitempty"`
 }
 
 func runCommand(ctx agent.Context, in runCommandArgs) (runCommandResult, error) {
@@ -1390,7 +1394,16 @@ func runCommand(ctx agent.Context, in runCommandArgs) (runCommandResult, error) 
 	}
 	if err != nil {
 		result.Output += fmt.Sprintf("\n[command failed: %v]", err)
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			result.ExitCode = ee.ExitCode()
+		}
 	}
+	// A command can echo anything it can read, including the provider key in
+	// the environment or in a file it printed. Redaction here covers a direct
+	// call and background output alike; the audit wrapper applies the same
+	// pass to every other tool's result.
+	result.Output = redact.Text(result.Output)
 	return result, nil
 }
 
