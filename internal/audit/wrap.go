@@ -82,6 +82,8 @@ func (a *audited) Run(ctx agent.Context, args any) (map[string]any, error) {
 		rec.Reason = redact.Text(err.Error())
 	} else if r := denialReason(clean); r != "" {
 		rec.Reason = r
+	} else if e, ok := clean["error"]; ok && e != nil {
+		rec.Reason = redact.Text(fmt.Sprint(e))
 	}
 	if code, ok := exitCode(clean); ok {
 		rec.ExitCode = &code
@@ -98,6 +100,11 @@ func (a *audited) Run(ctx agent.Context, args any) (map[string]any, error) {
 // a tool error is an error, anything else ran.
 func classify(result map[string]any, err error) string {
 	if err != nil {
+		return "error"
+	}
+	// The tool-error classifier turns a Go error into a result map with an
+	// "error" key, so a classified failure is still an error in the audit log.
+	if _, ok := result["error"]; ok {
 		return "error"
 	}
 	if _, ok := result["denied"]; ok {

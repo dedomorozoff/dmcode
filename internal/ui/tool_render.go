@@ -196,7 +196,14 @@ func renderToolResultBody(resp map[string]any, uncapped bool) string {
 	// a result, it is a refusal, and it is worth saying in the tool's own words
 	// rather than under a key.
 	if msg, ok := resp["error"].(string); ok {
-		return lines("error", msg)
+		out := lines("error", msg)
+		if cat := str(resp, "error_category"); cat != "" {
+			out = lines(out, "category: "+cat)
+		}
+		if what := str(resp, "what_to_do"); what != "" {
+			out = lines(out, what)
+		}
+		return out
 	}
 
 	switch {

@@ -42,6 +42,7 @@ import (
 	"github.com/dedomorozoff/dmcode/internal/skills"
 	"github.com/dedomorozoff/dmcode/internal/subagents"
 	"github.com/dedomorozoff/dmcode/internal/theme"
+	"github.com/dedomorozoff/dmcode/internal/toolerr"
 	"github.com/dedomorozoff/dmcode/internal/tools"
 	dmtools "github.com/dedomorozoff/dmcode/internal/tools"
 	"github.com/dedomorozoff/dmcode/internal/trust"
@@ -561,6 +562,20 @@ func run(opts runOptions) error {
 		return err
 	}
 	if yoloTools, err = hooks.WrapAll(yoloTools, hookSet); err != nil {
+		return err
+	}
+	// A raw Go error from a tool reaches the model as a bare string with no hint
+	// what to do next. The classifier turns it into a result carrying a category
+	// (fix_arguments, retry, do_not_retry, permission) and what_to_do, so the
+	// model fixes its call instead of repeating it. It sits inside the audit
+	// layer, so the explanatory fields are redacted and logged like any result.
+	if agentTools, err = toolerr.WrapAll(agentTools); err != nil {
+		return err
+	}
+	if readOnlyTools, err = toolerr.WrapAll(readOnlyTools); err != nil {
+		return err
+	}
+	if yoloTools, err = toolerr.WrapAll(yoloTools); err != nil {
 		return err
 	}
 	// The audit and redaction layer sits outermost, after every set has been
